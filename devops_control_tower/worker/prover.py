@@ -98,8 +98,20 @@ class Prover:
         run: CWOMRunModel,
         task: TaskModel,
         trace_store: Optional[TraceStore] = None,
+        commit: bool = True,
+        proof_stage_run_id: Optional[str] = None,
     ) -> CWOMEvidencePackModel:
         """Evaluate a Run and create an Evidence Pack.
+
+        ``commit=False`` flushes instead, so the evidence pack commits with the
+        caller's proof stage (review C1). ``proof_stage_run_id`` marks the pack
+        as the proof stage's pack for that run: the database allows only one
+        (re-review R1).
+
+        Evidence files go to ``evidence/<pack id>/``, a folder only this
+        attempt writes. A proof attempt that loses (rolls back, or is
+        superseded) cannot overwrite the files of the pack that committed;
+        the committed pack's ``evidence_uri`` names its own folder.
 
         Args:
             db: Database session
@@ -127,10 +139,14 @@ class Prover:
             artifacts=artifacts,
         )
 
-        # Write evidence to trace folder if store available
+        evidence_pack_id = str(uuid.uuid4())
+
+        # Write evidence to this attempt's own folder if store available
         evidence_uri = None
         if trace_store:
-            evidence_uri = self._write_evidence(trace_store, run, task, result)
+            evidence_uri = self._write_evidence(
+                trace_store, run, task, result, evidence_pack_id
+            )
 
         # Create EvidencePack record
         evidence_pack = self._create_evidence_pack(
@@ -139,6 +155,9 @@ class Prover:
             task=task,
             result=result,
             evidence_uri=evidence_uri,
+            commit=commit,
+            evidence_pack_id=evidence_pack_id,
+            proof_stage_run_id=proof_stage_run_id,
         )
 
         logger.info(
@@ -348,14 +367,16 @@ class Prover:
         run: CWOMRunModel,
         task: TaskModel,
         result: ProofResult,
+        evidence_pack_id: str,
     ) -> str:
-        """Write evidence files to trace folder.
+        """Write evidence files to ``evidence/<evidence_pack_id>/``.
 
         Returns:
             URI to evidence folder
         """
-        store.ensure_dir("evidence")
-        store.ensure_dir("evidence/criteria")
+        base = f"evidence/{evidence_pack_id}"
+        store.ensure_dir(base)
+        store.ensure_dir(f"{base}/criteria")
 
         # Write verdict.json
         verdict_data = {
@@ -372,7 +393,7 @@ class Prover:
                 "checks_skipped": result.checks_skipped,
             },
         }
-        store.write_json("evidence/verdict.json", verdict_data)
+        store.write_json(f"{base}/verdict.json", verdict_data)
 
         # Write per-criterion results
         for cr in result.criteria_results:
@@ -384,7 +405,7 @@ class Prover:
                 "evidence_refs": cr.evidence_refs,
             }
             store.write_json(
-                f"evidence/criteria/criterion_{cr.index}.json", criterion_data
+                f"{base}/criteria/criterion_{cr.index}.json", criterion_data
             )
 
         # Write collected evidence summary
@@ -402,12 +423,13 @@ class Prover:
             ],
             "evidence_missing": result.evidence_missing,
         }
-        store.write_json("evidence/collected.json", collected_data)
+        store.write_json(f"{base}/collected.json", collected_data)
 
         # Log event
         store.append_event(
             {
                 "event": "evidence_pack_created",
+                "evidence_pack_id": evidence_pack_id,
                 "verdict": result.verdict,
                 "checks_passed": result.checks_passed,
                 "checks_failed": result.checks_failed,
@@ -415,7 +437,7 @@ class Prover:
             }
         )
 
-        return f"{store.get_uri()}/evidence/"
+        return f"{store.get_uri()}/{base}/"
 
     def _create_evidence_pack(
         self,
@@ -424,9 +446,25 @@ class Prover:
         task: TaskModel,
         result: ProofResult,
         evidence_uri: Optional[str],
+        commit: bool = True,
+        evidence_pack_id: Optional[str] = None,
+        proof_stage_run_id: Optional[str] = None,
     ) -> CWOMEvidencePackModel:
         """Create EvidencePack record in database."""
-        evidence_pack_id = str(uuid.uuid4())
+        evidence_pack_id = evidence_pack_id or str(uuid.uuid4())
+
+        from .eligibility import EXPERIMENTAL_TAG, experiment_id
+
+        exp = experiment_id(task.task_metadata)
+        verdict_reason = result.verdict_reason
+        tags: list = []
+        meta: dict = {}
+        if exp:
+            verdict_reason = (
+                f"[EXPERIMENTAL {exp}: not production evidence] {verdict_reason}"
+            )
+            tags = [EXPERIMENTAL_TAG]
+            meta = {"experiment": exp, "production_eligible": False}
 
         evidence_pack = CWOMEvidencePackModel(
             id=evidence_pack_id,
@@ -437,7 +475,9 @@ class Prover:
             for_issue_id=run.for_issue_id,
             for_issue_kind="Issue",
             verdict=result.verdict,
-            verdict_reason=result.verdict_reason,
+            verdict_reason=verdict_reason,
+            tags=tags,
+            meta=meta,
             evaluated_by_kind="system",
             evaluated_by_id=self.prover_id,
             criteria_results=[
@@ -466,12 +506,13 @@ class Prover:
             checks_failed=result.checks_failed,
             checks_skipped=result.checks_skipped,
             evidence_uri=evidence_uri,
+            proof_stage_run_id=proof_stage_run_id,
         )
 
         db.add(evidence_pack)
 
         # Audit log
-        audit = AuditService(db)
+        audit = AuditService(db, commit=commit)
         audit.log_create(
             entity_kind="EvidencePack",
             entity_id=evidence_pack_id,
@@ -482,6 +523,9 @@ class Prover:
             trace_id=task.trace_id,
         )
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
 
         return evidence_pack

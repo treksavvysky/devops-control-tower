@@ -741,6 +741,13 @@ class CWOMRunModel(Base):
     # Trace storage URI (v0: file://, v2: s3://)
     # Example: file:///var/lib/jct/runs/{run_id}/
     artifact_root_uri = Column(String(2000), nullable=True)
+    # The task claim attempt this run belongs to (DEVOPS-CON-11 review C1/N2).
+    # Lifecycle code selects runs by (task_id, claim_generation), never by issue.
+    task_id = Column(String(36), nullable=True)
+    claim_generation = Column(Integer, nullable=True)
+    # Completion stage after the task's result was accepted: "pending" until
+    # proof/review has committed, then "done". Recovered by recover_pending_proofs.
+    proof_status = Column(String(16), nullable=True)
 
     # Metadata
     tags = Column(JSON, nullable=False, default=list)
@@ -778,6 +785,8 @@ class CWOMRunModel(Base):
     __table_args__ = (
         Index("ix_cwom_runs_status_mode", "status", "mode"),
         Index("ix_cwom_runs_created_at", "created_at"),
+        Index("ix_cwom_runs_task_claim", "task_id", "claim_generation"),
+        Index("ix_cwom_runs_proof_status", "proof_status"),
     )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -806,6 +815,9 @@ class CWOMRunModel(Base):
             "outputs": self.outputs,
             "failure": self.failure,
             "artifact_root_uri": self.artifact_root_uri,
+            "task_id": self.task_id,
+            "claim_generation": self.claim_generation,
+            "proof_status": self.proof_status,
             "tags": self.tags,
             "meta": self.meta,
             "created_at": self.created_at.isoformat() if self.created_at else None,
@@ -959,6 +971,11 @@ class CWOMEvidencePackModel(Base):
     # Storage URI
     evidence_uri = Column(String(2000), nullable=True)
 
+    # Set only on the pack the proof stage produced for this run; unique, so a
+    # run's proof stage can commit at most one pack (PR #12 re-review R1).
+    # NULL for any other pack (e.g. future re-evaluations), which stay allowed.
+    proof_stage_run_id = Column(String(128), nullable=True)
+
     # Metadata
     tags = Column(JSON, nullable=False, default=list)
     meta = Column(JSON, nullable=False, default=dict)
@@ -981,6 +998,7 @@ class CWOMEvidencePackModel(Base):
         Index("ix_cwom_evidence_packs_verdict", "verdict"),
         Index("ix_cwom_evidence_packs_evaluated_at", "evaluated_at"),
         Index("ix_cwom_evidence_packs_created_at", "created_at"),
+        Index("uq_cwom_evidence_packs_proof_stage", "proof_stage_run_id", unique=True),
     )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1016,6 +1034,7 @@ class CWOMEvidencePackModel(Base):
             "checks_failed": self.checks_failed,
             "checks_skipped": self.checks_skipped,
             "evidence_uri": self.evidence_uri,
+            "proof_stage_run_id": self.proof_stage_run_id,
             "tags": self.tags,
             "meta": self.meta,
             "created_at": self.created_at.isoformat() if self.created_at else None,
@@ -1072,6 +1091,10 @@ class CWOMReviewDecisionModel(Base):
     # Decision
     decision = Column(cwom_review_decision_status_enum, nullable=False)
     decision_reason = Column(Text, nullable=False)
+
+    # Set only on the decision the proof stage's review policy made for this
+    # run; unique (PR #12 re-review R1). NULL for human and other decisions.
+    proof_stage_run_id = Column(String(128), nullable=True)
     reviewed_at = Column(DateTime(timezone=True), nullable=False, default=func.now())
 
     # Overrides (JSON)
@@ -1102,6 +1125,11 @@ class CWOMReviewDecisionModel(Base):
         Index("ix_cwom_review_decisions_decision", "decision"),
         Index("ix_cwom_review_decisions_reviewed_at", "reviewed_at"),
         Index("ix_cwom_review_decisions_created_at", "created_at"),
+        Index(
+            "uq_cwom_review_decisions_proof_stage",
+            "proof_stage_run_id",
+            unique=True,
+        ),
     )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1132,6 +1160,7 @@ class CWOMReviewDecisionModel(Base):
             },
             "decision": self.decision,
             "decision_reason": self.decision_reason,
+            "proof_stage_run_id": self.proof_stage_run_id,
             "reviewed_at": (self.reviewed_at.isoformat() if self.reviewed_at else None),
             "criteria_overrides": self.criteria_overrides,
             "tags": self.tags,
