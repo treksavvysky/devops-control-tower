@@ -860,11 +860,16 @@ def jct_complete_task(
                 review=success,
             )
             evidence_pack = proof["evidence_pack"]
-            response["evidence_pack"] = {
-                "id": evidence_pack.id,
-                "verdict": evidence_pack.verdict,
-                "verdict_reason": evidence_pack.verdict_reason,
-            }
+            if evidence_pack is not None:
+                response["evidence_pack"] = {
+                    "id": evidence_pack.id,
+                    "verdict": evidence_pack.verdict,
+                    "verdict_reason": evidence_pack.verdict_reason,
+                }
+            if proof.get("already_completed"):
+                # Another entrant (e.g. proof recovery) owned the stage; its
+                # committed outcome is reported, not replayed (re-review R1).
+                response["proof_already_completed"] = True
             if "review" in proof:
                 response["review"] = proof["review"]
             db.refresh(run)

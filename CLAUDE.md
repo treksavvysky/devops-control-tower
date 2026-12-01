@@ -230,7 +230,7 @@ The core operating model: **Turn fuzzy intent into audited, deterministic work.*
 - v0 automated checks: run status, no failure, evidence artifacts exist
 - Acceptance criteria marked "unverified" (v1 will use LLM evaluation)
 - Creates EvidencePack with verdict: `pass`, `fail`, `partial`, or `pending`
-- Writes evidence folder: verdict.json, collected.json, criteria/
+- Writes evidence folder `evidence/<evidence_pack_id>/`: verdict.json, collected.json, criteria/ (one folder per proof attempt; the pack's `evidence_uri` names it)
 
 **Step 5: Review → Merge Gate**
 - After Prove, worker checks review policy (`JCT_REVIEW_AUTO_APPROVE`)
@@ -352,10 +352,11 @@ python -m devops_control_tower.worker --poll-interval 10 --executor stub
 ├── artifacts/          # Output files from executor
 │   └── output.md       # Stub executor placeholder
 └── evidence/           # Proof artifacts (from Prover)
-    ├── verdict.json    # Verdict and summary
-    ├── collected.json  # Evidence items found/missing
-    └── criteria/       # Per-criterion evaluation results
-        └── criterion_N.json
+    └── <evidence_pack_id>/  # One folder per proof attempt; the committed
+        ├── verdict.json     # pack's evidence_uri names its folder
+        ├── collected.json   # Evidence items found/missing
+        └── criteria/        # Per-criterion evaluation results
+            └── criterion_N.json
 ```
 
 ### Worker Flow

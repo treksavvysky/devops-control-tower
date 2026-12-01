@@ -84,7 +84,7 @@ Plus 6 join tables for many-to-many relationships.
 ### 4. Worker Loop (Sprint-0)
 - Picks next queued task
 - Executes handler via StubExecutor
-- Writes trace folder: `manifest.json`, `events.jsonl`, `trace.log`, `artifacts/output.md`, `evidence/verdict.json`
+- Writes trace folder: `manifest.json`, `events.jsonl`, `trace.log`, `artifacts/output.md`, `evidence/<evidence_pack_id>/verdict.json`
 - Location: configured `JCT_TRACE_ROOT` base path (default `file:///var/lib/jct/runs/{run_id}/`)
 - Propagates `trace_id` for end-to-end causality
 

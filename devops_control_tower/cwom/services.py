@@ -1078,8 +1078,12 @@ class ReviewDecisionService:
         actor_id: str = "cwom-service",
         trace_id: Optional[str] = None,
         commit: bool = True,
+        proof_stage_run_id: Optional[str] = None,
     ) -> CWOMReviewDecisionModel:
         """Create a ReviewDecision and update Issue/Run status.
+
+        ``proof_stage_run_id`` is set only by the proof stage's review policy;
+        the database allows one such decision per run (PR #12 re-review R1).
 
         On approved: Issue/Run -> done
         On rejected/needs_changes: Issue/Run -> failed
@@ -1187,6 +1191,7 @@ class ReviewDecisionService:
             criteria_overrides=review_data.get("criteria_overrides", []),
             tags=review_data.get("tags", []),
             meta=review_data.get("meta", {}),
+            proof_stage_run_id=proof_stage_run_id,
             created_at=now,
             updated_at=now,
         )
