@@ -72,6 +72,7 @@ class Broker:
                 broker._handle(self, token, connect)
 
             def _refuse(self) -> None:
+                broker._drain(self)
                 broker._deny(self, 403, f"{self.command} {self.path[:100]}")
 
             do_GET = do_HEAD = do_PUT = do_DELETE = do_CONNECT = _refuse
@@ -96,6 +97,15 @@ class Broker:
         self._server.shutdown()
         self._server.server_close()
 
+    @staticmethod
+    def _drain(handler: BaseHTTPRequestHandler) -> None:
+        """Read and drop the body, or a client still sending it gets a broken
+        pipe instead of the refusal."""
+        length = handler.headers.get("content-length", "")
+        left = int(length) if length.isdigit() else 0
+        while 0 < left <= MAX_BODY and (chunk := handler.rfile.read(min(left, 65536))):
+            left -= len(chunk)
+
     def _deny(self, handler: BaseHTTPRequestHandler, status: int, why: str) -> None:
         self.refused.append(why)
         body = json.dumps(
@@ -111,6 +121,7 @@ class Broker:
         self, handler: BaseHTTPRequestHandler, token: str, connect: Any
     ) -> None:
         if handler.path.partition("?")[0] not in PATHS:
+            self._drain(handler)
             return self._deny(handler, 403, f"POST {handler.path[:100]}")
         length = handler.headers.get("content-length", "")
         if not length.isdigit() or int(length) > MAX_BODY:
