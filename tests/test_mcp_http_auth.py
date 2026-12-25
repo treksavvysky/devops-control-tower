@@ -162,3 +162,38 @@ def test_stdio_server_refuses_to_start_without_an_identity(monkeypatch, tmp_path
     monkeypatch.setattr(dct_mcp.server, "run", lambda **_: pytest.fail("started"))
     with pytest.raises(SystemExit, match="DCT_ACTOR_ID"):
         dct_mcp.main()
+
+
+@pytest.mark.parametrize("text", ['{"a": 1}', "[1, 2]", "plain", '"quoted"', None])
+def test_text_that_looks_like_json_reaches_the_tool_unchanged(base_url, text):
+    """FastMCP parses JSON sent to Optional[str] parameters, then refuses it."""
+
+    async def scenario():
+        headers = auth_as("Tester@pytest")
+        async with sse_client(f"{base_url}/mcp/sse", headers) as io:
+            async with ClientSession(*io) as session:
+                await session.initialize()
+                held = {"task_id": str(uuid.uuid4()), "claim_generation": 1}
+                return (
+                    await call(
+                        session,
+                        "dct_report_artifact",
+                        title="t",
+                        artifact_type="doc",
+                        content=text,
+                        **held,
+                    ),
+                    await call(
+                        session,
+                        "dct_complete_task",
+                        success=True,
+                        summary="s",
+                        outputs=text,
+                        error_message=text,
+                        **held,
+                    ),
+                )
+
+    for result in asyncio.run(asyncio.wait_for(scenario(), 30)):
+        # It got past parameter validation
+        assert result["error"]["code"] == "TASK_NOT_FOUND"

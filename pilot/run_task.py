@@ -1,0 +1,195 @@
+"""Pilot executor: run one DCT task in the minimal container (DEVOPS-CON-12).
+
+A DCT client like any other agent: it claims the task over MCP with its own key
+(DCT_KEY), runs it in the sandbox, reports the results and completes it. DCT
+never starts containers, and neither key nor claim ever enters the sandbox.
+
+    DCT_KEY=... python pilot/run_task.py TASK_ID \\
+        --server http://127.0.0.1:8000 --repo owner/name=/path/to/clone
+
+The task says what to run in ``inputs.launch``::
+
+    {"argv": ["python3", "check.py"], "collect": ["report.md"], "env": {}}
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Dict, List
+
+from mcp import ClientSession
+from mcp.client.sse import sse_client
+
+sys.path.insert(0, str(Path(__file__).parent))
+import sandbox  # noqa: E402
+
+
+class TaskRefused(RuntimeError):
+    """This executor can't run the task. It was not claimed."""
+
+
+class StillRunning(RuntimeError):
+    """The container's end could not be confirmed."""
+
+
+async def call(session: ClientSession, tool: str, **arguments: Any) -> Dict[str, Any]:
+    reply = await session.call_tool(tool, arguments)
+    text = reply.content[0].text
+    if reply.isError:
+        raise RuntimeError(f"{tool}: {text}")
+    result = json.loads(text)
+    if not result["success"]:
+        raise RuntimeError(f"{tool}: {result['error']}")
+    return result
+
+
+def check_out(clone: Path, ref: str, into: Path) -> str:
+    """Export ``ref`` without git metadata. Returns the commit."""
+    git = ["git", "-C", str(clone)]
+    commit = subprocess.run(
+        git + ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    archive = subprocess.Popen(git + ["archive", commit], stdout=subprocess.PIPE)
+    with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
+        tar.extractall(into, filter="data")
+    if archive.wait() != 0:
+        raise RuntimeError(f"git archive failed for {commit}")
+    return commit
+
+
+def launch_of(task: Dict[str, Any]) -> Dict[str, Any]:
+    launch = (task["inputs"] or {}).get("launch")
+    if not isinstance(launch, dict) or not launch.get("argv"):
+        raise TaskRefused("the task has no inputs.launch.argv")
+    if task["constraints"]["allow_network"] or task["constraints"]["allow_secrets"]:
+        raise TaskRefused("this container offers neither network nor secrets")
+    return launch
+
+
+async def run_task(
+    server: str, key: str, task_id: str, repos: Dict[str, Path], read_only: List[Path]
+) -> Dict[str, Any]:
+    headers = {"Authorization": f"Bearer {key}"}
+    async with sse_client(f"{server}/mcp/sse", headers) as streams:
+        async with ClientSession(*streams) as session:
+            await session.initialize()
+            task = (await call(session, "dct_get_task", task_id=task_id))["task"]
+            launch = launch_of(task)
+            slug = task["target"]["repo"]
+            if slug not in repos:
+                raise TaskRefused(f"no local clone given for {slug}")
+            budget = task["constraints"]["time_budget_seconds"]
+            envelope = sandbox.Envelope(wall_clock_s=min(budget, 900))
+
+            with tempfile.TemporaryDirectory(prefix="dct-source-") as tmp:
+                ref = task["target"]["ref"]
+                commit = check_out(repos[slug], ref, Path(tmp))
+                claim = await call(session, "dct_claim_task", task_id=task_id)
+                held = {
+                    "task_id": task_id,
+                    "claim_generation": claim["claim_generation"],
+                }
+                try:
+                    result = await asyncio.to_thread(
+                        sandbox.run,
+                        launch["argv"],
+                        Path(tmp),
+                        envelope,
+                        launch.get("collect", []),
+                        read_only,
+                        launch.get("env"),
+                    )
+                    if not result.termination_confirmed:
+                        raise StillRunning("something in the container may still run")
+                    return await report(
+                        session,
+                        held,
+                        result,
+                        {
+                            "commit": commit,
+                            "argv": launch["argv"],
+                            "envelope_requested": asdict(envelope),
+                        },
+                    )
+                except StillRunning:
+                    # Leave the claim to expire: DCT then holds the task for an
+                    # operator instead of treating it as finished
+                    raise
+                except Exception as exc:
+                    await call(
+                        session,
+                        "dct_complete_task",
+                        success=False,
+                        summary="The executor could not run or report the command",
+                        error_message=str(exc),
+                        **held,
+                    )
+                    raise
+
+
+async def report(
+    session: ClientSession,
+    held: Dict[str, Any],
+    result: sandbox.Result,
+    record: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Send DCT the container's report, output and files; complete the task."""
+    record = {**record, **result.report()}
+    artifacts = [("container-report.json", "report", json.dumps(record, indent=2))]
+    if result.log:
+        artifacts.append(("output.log", "log", result.log))
+    for name, body in result.files.items():
+        artifacts.append((name, "report", body.decode("utf-8", "replace")))
+    for title, kind, content in artifacts:
+        await call(
+            session,
+            "dct_report_artifact",
+            title=title,
+            artifact_type=kind,
+            content=content,
+            **held,
+        )
+
+    problem = "time limit reached" if result.timed_out else result.collect_error
+    summary = f"Exit code {result.exit_code} at {record['commit'][:12]}"
+    if problem:
+        summary += f"; {problem}"
+    success = result.exit_code == 0 and not problem
+    return await call(
+        session,
+        "dct_complete_task",
+        success=success,
+        summary=summary,
+        error_message="" if success else summary,
+        **held,
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run one DCT task in the container")
+    parser.add_argument("task_id")
+    parser.add_argument("--server", default="http://127.0.0.1:8000")
+    parser.add_argument("--repo", action="append", required=True, metavar="SLUG=PATH")
+    parser.add_argument("--read-only", action="append", default=[], type=Path)
+    args = parser.parse_args()
+    key = os.environ.get("DCT_KEY")
+    if not key:
+        sys.exit("set DCT_KEY to this executor's key")
+    repos = {slug: Path(p) for slug, p in (r.split("=", 1) for r in args.repo)}
+    done = asyncio.run(run_task(args.server, key, args.task_id, repos, args.read_only))
+    print(json.dumps(done, indent=2))
+
+
+if __name__ == "__main__":
+    main()
