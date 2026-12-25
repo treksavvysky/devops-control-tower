@@ -99,9 +99,9 @@ def apply_review_policy(
         - message: Human-readable status message
     """
     settings = get_settings()
-    auto_approve = settings.jct_review_auto_approve
+    auto_approve = settings.dct_review_auto_approve
     allowed_verdicts = [
-        v.strip() for v in settings.jct_review_auto_approve_verdicts.split(",")
+        v.strip() for v in settings.dct_review_auto_approve_verdicts.split(",")
     ]
     verdict_qualifies = evidence_pack.verdict in allowed_verdicts
 
@@ -214,7 +214,7 @@ def apply_review_policy(
             "status": "awaiting_manual_review",
             "message": (
                 f"Verdict={evidence_pack.verdict} requires manual review. "
-                f"Use POST /cwom/reviews or jct_submit_review to decide."
+                f"Use POST /cwom/reviews or dct_submit_review to decide."
             ),
         }
 
@@ -359,7 +359,7 @@ def recover_pending_proofs(db: Session, actor_id: str = "proof-recovery") -> lis
         if run is None or task is None:
             continue
         try:
-            store = create_trace_store(get_settings().jct_trace_root, run_id)
+            store = create_trace_store(get_settings().dct_trace_root, run_id)
             out = complete_proof(
                 db,
                 run,

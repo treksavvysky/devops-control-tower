@@ -1,4 +1,4 @@
-# JCT MCP Server Design
+# DCT MCP Server Design
 
 **Date**: 2026-02-15
 **Status**: Design Draft
@@ -10,26 +10,26 @@
 
 The original Claude Code executor roadmap (`docs/CLAUDE-CODE-EXECUTOR-ROADMAP.md`) proposes shelling out to `claude -p` as a subprocess. That works, but it requires building prompt synthesis, output parsing, environment sanitization, and subprocess lifecycle management — all machinery to bridge between the control tower and Claude Code.
 
-The MCP approach flips the model: instead of the worker calling Claude Code, **Claude Code calls the worker**. The control tower exposes an MCP server with tools for claiming tasks, reading context, reporting artifacts, and completing work. Claude Code connects to this MCP server and *is* the executor — using its native Read/Write/Edit/Bash tools to do real work, and JCT MCP tools to manage the task lifecycle.
+The MCP approach flips the model: instead of the worker calling Claude Code, **Claude Code calls the worker**. The control tower exposes an MCP server with tools for claiming tasks, reading context, reporting artifacts, and completing work. Claude Code connects to this MCP server and *is* the executor — using its native Read/Write/Edit/Bash tools to do real work, and DCT MCP tools to manage the task lifecycle.
 
 ```
 SUBPROCESS MODEL (original roadmap):
   Worker Loop → subprocess("claude -p ...") → parse output → update DB
 
 MCP MODEL (this design):
-  Claude Code → jct_claim_task → (does real work with native tools) → jct_complete_task
+  Claude Code → dct_claim_task → (does real work with native tools) → dct_complete_task
                     ↓                                                        ↓
-              JCT MCP Server ←──────── shared DB ──────────→ JCT MCP Server
+              DCT MCP Server ←──────── shared DB ──────────→ DCT MCP Server
 ```
 
 ### What This Eliminates
 
 | Subprocess Roadmap Phase | MCP Equivalent |
 |--------------------------|----------------|
-| Phase 2: Prompt Synthesis | Not needed — Claude Code reads context via `jct_get_context` and reasons about it natively |
+| Phase 2: Prompt Synthesis | Not needed — Claude Code reads context via `dct_get_context` and reasons about it natively |
 | Phase 3.2: Subprocess invocation | Not needed — no subprocess, Claude Code is already running |
 | Phase 3.3: Environment sanitization | Not needed — MCP tools mediate all DB access |
-| Phase 3.4: Result parsing | Not needed — Claude Code reports structured results via `jct_report_artifact` and `jct_complete_task` |
+| Phase 3.4: Result parsing | Not needed — Claude Code reports structured results via `dct_report_artifact` and `dct_complete_task` |
 
 ### What This Preserves
 
@@ -80,9 +80,9 @@ Following the OrcaOps pattern, the MCP server uses lazy-initialized singletons f
 from mcp.server.fastmcp import FastMCP
 
 server = FastMCP(
-    name="jct",
+    name="dct",
     instructions=(
-        "Jules Control Tower: AI-assisted development operations. "
+        "DevOps Control Tower: AI-assisted development operations. "
         "Claim tasks from the queue, read context packets, execute work, "
         "report artifacts, and complete tasks with full audit trails."
     ),
@@ -110,24 +110,24 @@ Each tool call opens a session, does its work, commits, and closes — same life
 These are the tools Claude Code uses to execute work. They form a linear workflow:
 
 ```
-jct_list_tasks → jct_claim_task → jct_get_context → (do work) → jct_report_artifact → jct_complete_task
+dct_list_tasks → dct_claim_task → dct_get_context → (do work) → dct_report_artifact → dct_complete_task
 ```
 
 ---
 
-#### `jct_list_tasks`
+#### `dct_list_tasks`
 
 **Purpose**: Browse available tasks in the queue. Lets Claude Code see what's available before claiming.
 
 ```python
 @server.tool(
-    name="jct_list_tasks",
+    name="dct_list_tasks",
     description=(
-        "List tasks available in the JCT queue. Shows queued tasks by default. "
+        "List tasks available in the DCT queue. Shows queued tasks by default. "
         "Use this to see what work is available before claiming a task."
     ),
 )
-def jct_list_tasks(
+def dct_list_tasks(
     status: str = "queued",
     operation: Optional[str] = None,
     limit: int = 10,
@@ -168,13 +168,13 @@ def jct_list_tasks(
 
 ---
 
-#### `jct_claim_task`
+#### `dct_claim_task`
 
 **Purpose**: Atomically claim a queued task for execution. This is the entry point for doing work.
 
 ```python
 @server.tool(
-    name="jct_claim_task",
+    name="dct_claim_task",
     description=(
         "Claim a queued task for execution. Atomically transitions the task from "
         "'queued' to 'running' and creates a CWOM Run. Returns the full task context "
@@ -182,7 +182,7 @@ def jct_list_tasks(
         "claimed by another worker, returns an error."
     ),
 )
-def jct_claim_task(
+def dct_claim_task(
     task_id: str,
 ) -> str:
 ```
@@ -237,7 +237,7 @@ def jct_claim_task(
   "error": {
     "code": "TASK_ALREADY_CLAIMED",
     "message": "Task 'uuid' is no longer queued (current status: running).",
-    "suggestion": "Use jct_list_tasks to find another available task."
+    "suggestion": "Use dct_list_tasks to find another available task."
   }
 }
 ```
@@ -253,20 +253,20 @@ def jct_claim_task(
 
 ---
 
-#### `jct_get_context`
+#### `dct_get_context`
 
 **Purpose**: Fetch the full context packet and constraint snapshot for a claimed task. Useful if Claude Code wants to re-read context mid-execution.
 
 ```python
 @server.tool(
-    name="jct_get_context",
+    name="dct_get_context",
     description=(
         "Get the full context packet and constraint snapshot for a task. "
         "Use this to understand the detailed requirements, prior art, "
         "acceptance criteria, and operating constraints for your current task."
     ),
 )
-def jct_get_context(
+def dct_get_context(
     task_id: str,
 ) -> str:
 ```
@@ -318,20 +318,20 @@ def jct_get_context(
 
 ---
 
-#### `jct_report_artifact`
+#### `dct_report_artifact`
 
 **Purpose**: Register an artifact produced during execution. Called one or more times as Claude Code creates outputs.
 
 ```python
 @server.tool(
-    name="jct_report_artifact",
+    name="dct_report_artifact",
     description=(
         "Report an artifact produced during task execution. Call this for each "
         "meaningful output: code patches, documentation, analysis reports, etc. "
         "The artifact content or URI is recorded in the CWOM and trace store."
     ),
 )
-def jct_report_artifact(
+def dct_report_artifact(
     task_id: str,
     title: str,
     artifact_type: str,
@@ -361,7 +361,7 @@ def jct_report_artifact(
   "run_id": "uuid",
   "title": "Code changes patch",
   "type": "code_patch",
-  "uri": "file:///var/lib/jct/runs/{run_id}/artifacts/changes.patch"
+  "uri": "file:///var/lib/dct/runs/{run_id}/artifacts/changes.patch"
 }
 ```
 
@@ -372,25 +372,25 @@ def jct_report_artifact(
 4. Audit logs artifact creation
 
 **Usage pattern**: Claude Code would typically call this after making changes:
-- `jct_report_artifact(task_id, "Code changes", "code_patch", content=git_diff_output)`
-- `jct_report_artifact(task_id, "Test results", "log", content=pytest_output)`
+- `dct_report_artifact(task_id, "Code changes", "code_patch", content=git_diff_output)`
+- `dct_report_artifact(task_id, "Test results", "log", content=pytest_output)`
 
 ---
 
-#### `jct_complete_task`
+#### `dct_complete_task`
 
 **Purpose**: Mark a task as completed (or failed). Triggers the prove and review pipeline.
 
 ```python
 @server.tool(
-    name="jct_complete_task",
+    name="dct_complete_task",
     description=(
         "Complete a claimed task. Provide a summary of what was done and whether "
         "it succeeded. This triggers the proof evaluation and review pipeline. "
         "After calling this, the task enters the prove/review flow automatically."
     ),
 )
-def jct_complete_task(
+def dct_complete_task(
     task_id: str,
     success: bool,
     summary: str,
@@ -467,19 +467,19 @@ These tools let Claude Code inspect the state of tasks, runs, and evidence witho
 
 ---
 
-#### `jct_get_task`
+#### `dct_get_task`
 
 **Purpose**: Get full details of a specific task.
 
 ```python
 @server.tool(
-    name="jct_get_task",
+    name="dct_get_task",
     description=(
         "Get detailed information about a specific task, including its status, "
         "linked CWOM objects, and execution history."
     ),
 )
-def jct_get_task(
+def dct_get_task(
     task_id: str,
 ) -> str:
 ```
@@ -490,19 +490,19 @@ def jct_get_task(
 
 ---
 
-#### `jct_get_run`
+#### `dct_get_run`
 
 **Purpose**: Get full details of a CWOM Run.
 
 ```python
 @server.tool(
-    name="jct_get_run",
+    name="dct_get_run",
     description=(
         "Get detailed information about a CWOM Run, including its status, "
         "executor info, outputs, artifacts, and evidence pack."
     ),
 )
-def jct_get_run(
+def dct_get_run(
     run_id: str,
 ) -> str:
 ```
@@ -513,19 +513,19 @@ def jct_get_run(
 
 ---
 
-#### `jct_get_evidence`
+#### `dct_get_evidence`
 
 **Purpose**: Get the evidence pack for a run — the proof evaluation results.
 
 ```python
 @server.tool(
-    name="jct_get_evidence",
+    name="dct_get_evidence",
     description=(
         "Get the evidence pack for a run. Shows the verdict (pass/fail/partial), "
         "criteria evaluations, collected evidence, and any missing items."
     ),
 )
-def jct_get_evidence(
+def dct_get_evidence(
     run_id: str,
 ) -> str:
 ```
@@ -536,19 +536,19 @@ def jct_get_evidence(
 
 ---
 
-#### `jct_get_audit_trail`
+#### `dct_get_audit_trail`
 
 **Purpose**: Get the audit trail for an entity — full history of all changes.
 
 ```python
 @server.tool(
-    name="jct_get_audit_trail",
+    name="dct_get_audit_trail",
     description=(
         "Get the audit trail for a task, issue, or run. Shows all state changes, "
         "who made them, and when. Useful for debugging or understanding history."
     ),
 )
-def jct_get_audit_trail(
+def dct_get_audit_trail(
     entity_kind: str,
     entity_id: str,
     limit: int = 50,
@@ -575,20 +575,20 @@ These tools let Claude Code (or another agent) participate in the review step.
 
 ---
 
-#### `jct_submit_review`
+#### `dct_submit_review`
 
 **Purpose**: Submit a review decision for an evidence pack.
 
 ```python
 @server.tool(
-    name="jct_submit_review",
+    name="dct_submit_review",
     description=(
         "Submit a review decision for a completed task's evidence pack. "
         "Use 'approved' to accept, 'rejected' to reject, or 'needs_changes' "
         "to request modifications. This transitions the Issue and Run status."
     ),
 )
-def jct_submit_review(
+def dct_submit_review(
     evidence_pack_id: str,
     decision: str,
     reason: str,
@@ -620,19 +620,19 @@ def jct_submit_review(
 
 ---
 
-#### `jct_list_pending_reviews`
+#### `dct_list_pending_reviews`
 
 **Purpose**: List evidence packs awaiting manual review.
 
 ```python
 @server.tool(
-    name="jct_list_pending_reviews",
+    name="dct_list_pending_reviews",
     description=(
         "List tasks that are under review and awaiting a decision. "
         "Use this to find work that needs review approval."
     ),
 )
-def jct_list_pending_reviews(
+def dct_list_pending_reviews(
     limit: int = 10,
 ) -> str:
 ```
@@ -649,20 +649,20 @@ These tools let Claude Code submit new tasks into the pipeline — enabling agen
 
 ---
 
-#### `jct_enqueue_task`
+#### `dct_enqueue_task`
 
 **Purpose**: Submit a new task to the queue.
 
 ```python
 @server.tool(
-    name="jct_enqueue_task",
+    name="dct_enqueue_task",
     description=(
-        "Submit a new task to the JCT queue. The task goes through policy "
+        "Submit a new task to the DCT queue. The task goes through policy "
         "validation and, if accepted, is persisted with status 'queued'. "
         "Optionally creates CWOM objects (Issue, ContextPacket) automatically."
     ),
 )
-def jct_enqueue_task(
+def dct_enqueue_task(
     objective: str,
     operation: str,
     target_repo: str,
@@ -683,7 +683,7 @@ def jct_enqueue_task(
 |-------|------|---------|-------------|
 | `objective` | str | — | What the task should accomplish |
 | `operation` | str | — | One of: `code_change`, `docs`, `analysis`, `ops` |
-| `target_repo` | str | — | Repository (must match `JCT_ALLOWED_REPO_PREFIXES`) |
+| `target_repo` | str | — | Repository (must match `DCT_ALLOWED_REPO_PREFIXES`) |
 | `target_ref` | str | `"main"` | Git ref (branch, tag, commit) |
 | `target_path` | str | `""` | Scope within repo (empty = full repo) |
 | `time_budget_seconds` | int | 3600 | Time budget (30-86400) |
@@ -711,7 +711,7 @@ def jct_enqueue_task(
   "error": {
     "code": "REPO_NOT_ALLOWED",
     "message": "Repository 'badorg/repo' is not in the allowed prefixes.",
-    "suggestion": "Check JCT_ALLOWED_REPO_PREFIXES configuration."
+    "suggestion": "Check DCT_ALLOWED_REPO_PREFIXES configuration."
   }
 }
 ```
@@ -724,18 +724,18 @@ def jct_enqueue_task(
 
 | Tool | Category | Mutates State | Description |
 |------|----------|:---:|-------------|
-| `jct_list_tasks` | Lifecycle | No | Browse the task queue |
-| `jct_claim_task` | Lifecycle | Yes | Claim a task for execution |
-| `jct_get_context` | Lifecycle | No | Read context packet + constraints |
-| `jct_report_artifact` | Lifecycle | Yes | Register an execution output |
-| `jct_complete_task` | Lifecycle | Yes | Finish task, trigger prove + review |
-| `jct_get_task` | Observation | No | Inspect a task |
-| `jct_get_run` | Observation | No | Inspect a CWOM Run |
-| `jct_get_evidence` | Observation | No | Read evidence pack |
-| `jct_get_audit_trail` | Observation | No | Read audit history |
-| `jct_submit_review` | Review | Yes | Approve/reject evidence pack |
-| `jct_list_pending_reviews` | Review | No | Find tasks awaiting review |
-| `jct_enqueue_task` | Creation | Yes | Submit new task to queue |
+| `dct_list_tasks` | Lifecycle | No | Browse the task queue |
+| `dct_claim_task` | Lifecycle | Yes | Claim a task for execution |
+| `dct_get_context` | Lifecycle | No | Read context packet + constraints |
+| `dct_report_artifact` | Lifecycle | Yes | Register an execution output |
+| `dct_complete_task` | Lifecycle | Yes | Finish task, trigger prove + review |
+| `dct_get_task` | Observation | No | Inspect a task |
+| `dct_get_run` | Observation | No | Inspect a CWOM Run |
+| `dct_get_evidence` | Observation | No | Read evidence pack |
+| `dct_get_audit_trail` | Observation | No | Read audit history |
+| `dct_submit_review` | Review | Yes | Approve/reject evidence pack |
+| `dct_list_pending_reviews` | Review | No | Find tasks awaiting review |
+| `dct_enqueue_task` | Creation | Yes | Submit new task to queue |
 
 **12 tools total**. Intentionally small surface area — one tool per distinct action.
 
@@ -760,16 +760,16 @@ Following the OrcaOps pattern: all tools in a single file with lazy-initialized 
 
 ```python
 """
-JCT MCP Server — exposes control tower operations to Claude Code.
+DCT MCP Server — exposes control tower operations to Claude Code.
 
 Usage:
     python -m devops_control_tower.mcp          # stdio transport
-    jct-mcp                                      # via pyproject.toml entry point
+    dct-mcp                                      # via pyproject.toml entry point
 
 Claude Code configuration (.claude/settings.local.json):
     {
       "mcpServers": {
-        "jct": {
+        "dct": {
           "command": "python",
           "args": ["-m", "devops_control_tower.mcp"]
         }
@@ -787,9 +787,9 @@ from typing import Any, Dict, List, Optional
 from mcp.server.fastmcp import FastMCP
 
 server = FastMCP(
-    name="jct",
+    name="dct",
     instructions=(
-        "Jules Control Tower: AI-assisted development operations. "
+        "DevOps Control Tower: AI-assisted development operations. "
         "Claim tasks from the queue, read context and constraints, "
         "execute work, report artifacts, and complete tasks. "
         "All operations are audited with full causality tracking."
@@ -838,7 +838,7 @@ def _error(code: str, message: str, suggestion: str = "") -> str:
 # ---------------------------------------------------------------------------
 
 def main():
-    """Run the JCT MCP server (stdio transport)."""
+    """Run the DCT MCP server (stdio transport)."""
     server.run(transport="stdio")
 
 
@@ -850,26 +850,26 @@ if __name__ == "__main__":
 
 ```toml
 [project.scripts]
-jct-mcp = "devops_control_tower.mcp:main"
+dct-mcp = "devops_control_tower.mcp:main"
 ```
 
 ### 4.4 Claude Code Configuration
 
-To connect Claude Code to the JCT MCP server, add to `.claude/settings.local.json`:
+To connect Claude Code to the DCT MCP server, add to `.claude/settings.local.json`:
 
 ```json
 {
   "mcpServers": {
-    "jct": {
+    "dct": {
       "command": "python",
       "args": ["-m", "devops_control_tower.mcp"],
       "cwd": "/root/projects/devops-control-tower",
       "env": {
         "DATABASE_URL": "sqlite:///./devops_control_tower.db",
-        "JCT_ALLOWED_REPO_PREFIXES": "myorg/,testorg/",
-        "JCT_TRACE_ROOT": "file:///var/lib/jct/runs",
-        "JCT_REVIEW_AUTO_APPROVE": "true",
-        "JCT_REVIEW_AUTO_APPROVE_VERDICTS": "pass"
+        "DCT_ALLOWED_REPO_PREFIXES": "myorg/,testorg/",
+        "DCT_TRACE_ROOT": "file:///var/lib/dct/runs",
+        "DCT_REVIEW_AUTO_APPROVE": "true",
+        "DCT_REVIEW_AUTO_APPROVE_VERDICTS": "pass"
       }
     }
   }
@@ -882,10 +882,10 @@ Every tool follows this structure:
 
 ```python
 @server.tool(
-    name="jct_<action>",
+    name="dct_<action>",
     description="<description for Claude Code to understand when to use this tool>",
 )
-def jct_<action>(
+def dct_<action>(
     param1: str,
     param2: Optional[str] = None,
 ) -> str:
@@ -920,13 +920,13 @@ Here is how Claude Code would use the MCP tools to execute a complete task, end 
 ### 5.1 Happy Path
 
 ```
-User: "Process the next task in the JCT queue"
+User: "Process the next task in the DCT queue"
 
 Claude Code:
-  1. jct_list_tasks(status="queued")
+  1. dct_list_tasks(status="queued")
      → sees task: "Add input validation to user registration"
 
-  2. jct_claim_task(task_id="abc-123")
+  2. dct_claim_task(task_id="abc-123")
      → gets objective, context packet, constraints
      → context says: "files of interest: src/routes/users.py, src/models/user.py"
      → acceptance criteria: "Email validated against RFC 5322"
@@ -943,21 +943,21 @@ Claude Code:
   6. Bash("cd /repo && git diff HEAD")     # native tool
      → captures the diff
 
-  7. jct_report_artifact(
+  7. dct_report_artifact(
        task_id="abc-123",
        title="Code changes",
        artifact_type="code_patch",
        content=<the diff>
      )
 
-  8. jct_report_artifact(
+  8. dct_report_artifact(
        task_id="abc-123",
        title="Test results",
        artifact_type="log",
        content=<pytest output>
      )
 
-  9. jct_complete_task(
+  9. dct_complete_task(
        task_id="abc-123",
        success=True,
        summary="Added RFC 5322 email validation to registration endpoint. All tests pass."
@@ -973,17 +973,17 @@ Claude Code → User: "Task completed and auto-approved. Added email validation.
 
 ```
 Claude Code:
-  1. jct_claim_task(task_id="def-456")
+  1. dct_claim_task(task_id="def-456")
   2. Read/Edit/Bash... → something goes wrong, tests fail
 
-  3. jct_report_artifact(
+  3. dct_report_artifact(
        task_id="def-456",
        title="Failed test output",
        artifact_type="log",
        content=<pytest output with failures>
      )
 
-  4. jct_complete_task(
+  4. dct_complete_task(
        task_id="def-456",
        success=False,
        summary="Unable to implement feature - dependency conflict in package.json",
@@ -1002,7 +1002,7 @@ User: "Process all queued tasks"
 
 Claude Code:
   while True:
-    tasks = jct_list_tasks(status="queued")
+    tasks = dct_list_tasks(status="queued")
     if tasks.count == 0:
       break
     claim → work → report → complete
@@ -1017,31 +1017,31 @@ A separate Claude Code session could act as a reviewer:
 User: "Review pending tasks"
 
 Claude Code:
-  1. jct_list_pending_reviews()
+  1. dct_list_pending_reviews()
      → sees evidence pack for task abc-123
 
-  2. jct_get_evidence(run_id="...")
+  2. dct_get_evidence(run_id="...")
      → reads verdict, criteria, collected evidence
 
-  3. jct_get_run(run_id="...")
+  3. dct_get_run(run_id="...")
      → reads the run outputs and artifacts
 
   4. (reads the actual code changes using native tools)
 
-  5. jct_submit_review(
+  5. dct_submit_review(
        evidence_pack_id="...",
        decision="approved",
        reason="Code changes look correct. Tests pass. Email validation follows RFC 5322."
      )
 ```
 
-This separates execution from review — two different Claude Code sessions with different roles, coordinated through the JCT queue.
+This separates execution from review — two different Claude Code sessions with different roles, coordinated through the DCT queue.
 
 ---
 
 ## 6. Shared Code Extraction
 
-The `jct_complete_task` tool needs to run the prover and apply review policy — the same logic currently embedded in `WorkerLoop._handle_result()` and `WorkerLoop._apply_review_policy()`. This code needs to be extracted into shared functions.
+The `dct_complete_task` tool needs to run the prover and apply review policy — the same logic currently embedded in `WorkerLoop._handle_result()` and `WorkerLoop._apply_review_policy()`. This code needs to be extracted into shared functions.
 
 ### Current State (in `worker/loop.py`)
 
@@ -1097,10 +1097,10 @@ def apply_review_policy(
         review_id (if auto-approved), message
     """
     settings = get_settings()
-    auto_approve = settings.jct_review_auto_approve
+    auto_approve = settings.dct_review_auto_approve
     allowed_verdicts = [
         v.strip()
-        for v in settings.jct_review_auto_approve_verdicts.split(",")
+        for v in settings.dct_review_auto_approve_verdicts.split(",")
     ]
 
     if auto_approve and evidence_pack.verdict in allowed_verdicts:
@@ -1113,7 +1113,7 @@ def apply_review_policy(
         return {"status": "awaiting_manual_review", "message": "..."}
 ```
 
-Then both `WorkerLoop` and `jct_complete_task` call these shared functions:
+Then both `WorkerLoop` and `dct_complete_task` call these shared functions:
 
 ```python
 # In worker/loop.py:
@@ -1129,7 +1129,7 @@ This is the only refactor needed to existing code.
 
 ## 7. Run-to-Task Mapping
 
-The MCP server needs to track which Run belongs to which claimed task, so that `jct_report_artifact` and `jct_complete_task` can find the right Run. Two options:
+The MCP server needs to track which Run belongs to which claimed task, so that `dct_report_artifact` and `dct_complete_task` can find the right Run. Two options:
 
 ### Option A: In-Memory Map (Simpler)
 
@@ -1139,8 +1139,8 @@ _active_claims: Dict[str, Dict[str, str]] = {}
 # { task_id: { "run_id": "...", "trace_uri": "...", "store": TraceStore } }
 ```
 
-On `jct_claim_task`: store the mapping.
-On `jct_complete_task`: read and clear the mapping.
+On `dct_claim_task`: store the mapping.
+On `dct_complete_task`: read and clear the mapping.
 
 **Downside**: Lost on MCP server restart. But since the MCP server lifecycle is tied to the Claude Code session, this is acceptable — a restarted session wouldn't have context to continue a previous task anyway.
 
@@ -1168,7 +1168,7 @@ def _get_active_run(task_id: str, db: Session) -> Optional[Dict]:
         ).first()
         if run:
             store = create_trace_store(
-                get_settings().jct_trace_root, run.id
+                get_settings().dct_trace_root, run.id
             )
             claim = {
                 "run_id": run.id,
@@ -1195,21 +1195,21 @@ import json
 from unittest.mock import MagicMock, patch
 
 from devops_control_tower.mcp import (
-    jct_list_tasks,
-    jct_claim_task,
-    jct_report_artifact,
-    jct_complete_task,
+    dct_list_tasks,
+    dct_claim_task,
+    dct_report_artifact,
+    dct_complete_task,
 )
 
 
 class TestListTasks:
     def test_returns_queued_tasks(self, db_session):
         # Seed a queued task
-        # Call jct_list_tasks
+        # Call dct_list_tasks
         # Assert response shape and content
 
     def test_empty_queue(self, db_session):
-        result = json.loads(jct_list_tasks())
+        result = json.loads(dct_list_tasks())
         assert result["success"] is True
         assert result["count"] == 0
 
@@ -1278,7 +1278,7 @@ End-to-end flow using the test DB from `conftest.py`:
 class TestMCPWorkflow:
     def test_full_lifecycle(self, db_session):
         """Enqueue → claim → report → complete → prove → review."""
-        # 1. Enqueue task via jct_enqueue_task
+        # 1. Enqueue task via dct_enqueue_task
         # 2. List tasks, verify it appears
         # 3. Claim task
         # 4. Report artifact
@@ -1304,8 +1304,8 @@ curl -X POST http://localhost:8000/tasks/enqueue \
   -H "Content-Type: application/json" \
   -d '{"objective": "Add a hello world endpoint", "operation": "code_change", ...}'
 
-# 2. In Claude Code, the jct tools are now available
-# Claude Code: jct_list_tasks → sees the task → jct_claim_task → does work → jct_complete_task
+# 2. In Claude Code, the dct tools are now available
+# Claude Code: dct_list_tasks → sees the task → dct_claim_task → does work → dct_complete_task
 ```
 
 ---
@@ -1316,14 +1316,14 @@ curl -X POST http://localhost:8000/tasks/enqueue \
 |------|------|--------|--------|
 | 1 | Extract `pipeline.py` from `worker/loop.py` | 2h | — |
 | 2 | Create `mcp.py` with server skeleton + helpers | 1h | — |
-| 3 | Implement `jct_list_tasks`, `jct_get_task` | 1h | 2 |
-| 4 | Implement `jct_claim_task` | 2h | 2 |
-| 5 | Implement `jct_get_context` | 1h | 4 |
-| 6 | Implement `jct_report_artifact` | 1.5h | 4 |
-| 7 | Implement `jct_complete_task` | 3h | 1, 6 |
+| 3 | Implement `dct_list_tasks`, `dct_get_task` | 1h | 2 |
+| 4 | Implement `dct_claim_task` | 2h | 2 |
+| 5 | Implement `dct_get_context` | 1h | 4 |
+| 6 | Implement `dct_report_artifact` | 1.5h | 4 |
+| 7 | Implement `dct_complete_task` | 3h | 1, 6 |
 | 8 | Implement observation tools (`get_run`, `get_evidence`, `get_audit_trail`) | 1.5h | 2 |
 | 9 | Implement review tools (`submit_review`, `list_pending_reviews`) | 1.5h | 2 |
-| 10 | Implement `jct_enqueue_task` | 1.5h | 2 |
+| 10 | Implement `dct_enqueue_task` | 1.5h | 2 |
 | 11 | Add pyproject.toml entry point | 0.5h | 2 |
 | 12 | Unit tests | 3h | 3-10 |
 | 13 | Integration tests | 2h | 12 |
@@ -1349,7 +1349,7 @@ curl -X POST http://localhost:8000/tasks/enqueue \
 | File | Change |
 |------|--------|
 | `devops_control_tower/worker/loop.py` | Import from `pipeline.py` instead of inline prove/review logic |
-| `pyproject.toml` | Add `jct-mcp` entry point, add `mcp` dependency |
+| `pyproject.toml` | Add `dct-mcp` entry point, add `mcp` dependency |
 | `CLAUDE.md` | Document MCP server, tool inventory, config |
 
 ### NOT Modified
@@ -1373,7 +1373,7 @@ Everything downstream of task completion is untouched:
 | **Env isolation** | Manual env sanitization | MCP mediates all access |
 | **Workspace management** | Must clone/worktree per run | Claude Code already has repo access |
 | **Error handling** | Parse subprocess stderr | Structured error codes in tool responses |
-| **Observability** | Read trace folder after completion | Real-time via `jct_get_run`, audit trail |
+| **Observability** | Read trace folder after completion | Real-time via `dct_get_run`, audit trail |
 | **Token tracking** | Parse from claude JSON output | Could track via API key usage (separate concern) |
 | **Concurrency** | Multiple subprocesses | Multiple Claude Code sessions |
 | **Complexity** | ~6 new files, subprocess mgmt | ~4 new files, 1 refactor |
@@ -1389,9 +1389,9 @@ The MCP approach is simpler to build, easier to test, and more aligned with how 
 
 Things deliberately left out of v1 but enabled by the architecture:
 
-- **Token/cost tracking**: Add a `jct_report_telemetry` tool for agents to self-report token usage
-- **Progress streaming**: Add a `jct_report_progress` tool for long-running tasks to post status updates
-- **Multi-agent coordination**: One agent enqueues via `jct_enqueue_task`, another claims and executes — agents coordinate through the queue
-- **Approval chains**: Reviewer agent uses `jct_submit_review(needs_changes)` → original agent picks up the feedback → resubmits
+- **Token/cost tracking**: Add a `dct_report_telemetry` tool for agents to self-report token usage
+- **Progress streaming**: Add a `dct_report_progress` tool for long-running tasks to post status updates
+- **Multi-agent coordination**: One agent enqueues via `dct_enqueue_task`, another claims and executes — agents coordinate through the queue
+- **Approval chains**: Reviewer agent uses `dct_submit_review(needs_changes)` → original agent picks up the feedback → resubmits
 - **Resource prompts**: Expose CWOM resources (issues, runs, evidence) as MCP resources, not just tools — enabling richer context injection
-- **SSE transport**: Switch from stdio to SSE for server mode, enabling multiple Claude Code sessions to connect to one JCT MCP server
+- **SSE transport**: Switch from stdio to SSE for server mode, enabling multiple Claude Code sessions to connect to one DCT MCP server

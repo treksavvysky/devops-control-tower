@@ -739,7 +739,7 @@ class CWOMRunModel(Base):
     failure = Column(JSON, nullable=True)
 
     # Trace storage URI (v0: file://, v2: s3://)
-    # Example: file:///var/lib/jct/runs/{run_id}/
+    # Example: file:///var/lib/dct/runs/{run_id}/
     artifact_root_uri = Column(String(2000), nullable=True)
     # The task claim attempt this run belongs to (DEVOPS-CON-11 review C1/N2).
     # Lifecycle code selects runs by (task_id, claim_generation), never by issue.

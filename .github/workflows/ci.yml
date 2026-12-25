@@ -119,7 +119,7 @@ jobs:
         name: codecov-umbrella
 
   # Builds the Docker image on pushes to main to prove the Dockerfile works.
-  # It does NOT publish: nothing consumes a JCT image (George, 2026-11-25,
+  # It does NOT publish: nothing consumes a DCT image (George, 2026-11-25,
   # DEVOPS-CON-4). To publish to GHCR later, add a GHCR login step, set
   # `push: true`, and grant `packages: write`.
   build:

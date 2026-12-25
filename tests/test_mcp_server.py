@@ -1,5 +1,5 @@
 """
-Tests for JCT MCP Server tools.
+Tests for DCT MCP Server tools.
 
 Uses the same test DB pattern as conftest.py (in-memory SQLite, StaticPool).
 Patches _get_db in mcp.py to use test sessions.
@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 # Set test env before any app imports
-os.environ.setdefault("JCT_ALLOWED_REPO_PREFIXES", "testorg/")
+os.environ.setdefault("DCT_ALLOWED_REPO_PREFIXES", "testorg/")
 
 from devops_control_tower.db import base as db_base  # noqa: E402
 from devops_control_tower.db.base import Base  # noqa: E402
@@ -41,18 +41,18 @@ import devops_control_tower.mcp as mcp_module  # noqa: E402
 # Now import MCP tools (after DB patch)
 from devops_control_tower.mcp import (  # noqa: E402
     _active_claims,
-    jct_claim_task,
-    jct_complete_task,
-    jct_enqueue_task,
-    jct_get_audit_trail,
-    jct_get_context,
-    jct_get_evidence,
-    jct_get_run,
-    jct_get_task,
-    jct_list_pending_reviews,
-    jct_list_tasks,
-    jct_report_artifact,
-    jct_submit_review,
+    dct_claim_task,
+    dct_complete_task,
+    dct_enqueue_task,
+    dct_get_audit_trail,
+    dct_get_context,
+    dct_get_evidence,
+    dct_get_run,
+    dct_get_task,
+    dct_list_pending_reviews,
+    dct_list_tasks,
+    dct_report_artifact,
+    dct_submit_review,
 )
 
 # ---------------------------------------------------------------------------
@@ -62,9 +62,9 @@ from devops_control_tower.mcp import (  # noqa: E402
 # ---------------------------------------------------------------------------
 _issued_tokens: dict = {}
 _mcp_claim_task, _mcp_complete_task, _mcp_report_artifact = (
-    jct_claim_task,
-    jct_complete_task,
-    jct_report_artifact,
+    dct_claim_task,
+    dct_complete_task,
+    dct_report_artifact,
 )
 
 
@@ -76,7 +76,7 @@ def _remembered(task_id, kw):
     return kw
 
 
-def jct_claim_task(task_id, *args, **kwargs):  # noqa: F811
+def dct_claim_task(task_id, *args, **kwargs):  # noqa: F811
     out = _mcp_claim_task(task_id, *args, **kwargs)
     data = json.loads(out)
     if data.get("success"):
@@ -84,11 +84,11 @@ def jct_claim_task(task_id, *args, **kwargs):  # noqa: F811
     return out
 
 
-def jct_complete_task(task_id, *args, **kwargs):  # noqa: F811
+def dct_complete_task(task_id, *args, **kwargs):  # noqa: F811
     return _mcp_complete_task(task_id, *args, **_remembered(task_id, kwargs))
 
 
-def jct_report_artifact(task_id, *args, **kwargs):  # noqa: F811
+def dct_report_artifact(task_id, *args, **kwargs):  # noqa: F811
     return _mcp_report_artifact(task_id, *args, **_remembered(task_id, kwargs))
 
 
@@ -138,7 +138,7 @@ def db(_patch_get_db) -> Session:
 def trace_dir():
     """Temporary trace directory."""
     with tempfile.TemporaryDirectory() as d:
-        with patch.dict(os.environ, {"JCT_TRACE_ROOT": f"file://{d}"}):
+        with patch.dict(os.environ, {"DCT_TRACE_ROOT": f"file://{d}"}):
             # Reset cached settings
             from devops_control_tower import config as cfg_mod
 
@@ -151,7 +151,7 @@ def trace_dir():
 def _seed_queued_task(db: Session, objective="Test objective", operation="code_change"):
     """Seed a queued task with CWOM objects and return task_id."""
     result = json.loads(
-        jct_enqueue_task(
+        dct_enqueue_task(
             objective=objective,
             operation=operation,
             target_repo="testorg/test-repo",
@@ -170,14 +170,14 @@ def _seed_queued_task(db: Session, objective="Test objective", operation="code_c
 
 class TestListTasks:
     def test_empty_queue(self):
-        result = json.loads(jct_list_tasks())
+        result = json.loads(dct_list_tasks())
         assert result["success"] is True
         assert result["count"] == 0
         assert result["tasks"] == []
 
     def test_queued_tasks_visible(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        result = json.loads(jct_list_tasks())
+        result = json.loads(dct_list_tasks())
         assert result["success"] is True
         assert result["count"] == 1
         assert result["tasks"][0]["task_id"] == task_id
@@ -187,14 +187,14 @@ class TestListTasks:
         _seed_queued_task(db, operation="code_change")
         _seed_queued_task(db, objective="Write docs for API", operation="docs")
 
-        code_tasks = json.loads(jct_list_tasks(operation="code_change"))
+        code_tasks = json.loads(dct_list_tasks(operation="code_change"))
         assert code_tasks["count"] >= 1
         for t in code_tasks["tasks"]:
             assert t["operation"] == "code_change"
 
     def test_filter_by_status(self, db, trace_dir):
         _seed_queued_task(db)
-        result = json.loads(jct_list_tasks(status="running"))
+        result = json.loads(dct_list_tasks(status="running"))
         assert result["success"] is True
         # No running tasks yet
         assert result["count"] == 0
@@ -208,7 +208,7 @@ class TestListTasks:
 class TestClaimTask:
     def test_claim_creates_run(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        result = json.loads(jct_claim_task(task_id))
+        result = json.loads(dct_claim_task(task_id))
 
         assert result["success"] is True
         assert result["task_id"] == task_id
@@ -221,7 +221,7 @@ class TestClaimTask:
         from devops_control_tower.db.cwom_models import CWOMRunModel
 
         task_id = _seed_queued_task(db)
-        result = json.loads(jct_claim_task(task_id))
+        result = json.loads(dct_claim_task(task_id))
         run_id = result["run_id"]
 
         run = db.query(CWOMRunModel).filter(CWOMRunModel.id == run_id).first()
@@ -232,7 +232,7 @@ class TestClaimTask:
 
     def test_claim_returns_context_packet(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        result = json.loads(jct_claim_task(task_id))
+        result = json.loads(dct_claim_task(task_id))
 
         assert result["success"] is True
         assert result["context_packet"] is not None
@@ -241,22 +241,22 @@ class TestClaimTask:
     def test_claim_already_claimed(self, db, trace_dir):
         task_id = _seed_queued_task(db)
         # First claim succeeds
-        r1 = json.loads(jct_claim_task(task_id))
+        r1 = json.loads(dct_claim_task(task_id))
         assert r1["success"] is True
 
         # Second claim fails
-        r2 = json.loads(jct_claim_task(task_id))
+        r2 = json.loads(dct_claim_task(task_id))
         assert r2["success"] is False
         assert r2["error"]["code"] == "TASK_ALREADY_CLAIMED"
 
     def test_claim_nonexistent_task(self):
-        result = json.loads(jct_claim_task("nonexistent-id"))
+        result = json.loads(dct_claim_task("nonexistent-id"))
         assert result["success"] is False
         assert result["error"]["code"] == "TASK_NOT_FOUND"
 
     def test_claim_stores_active_claim(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        result = json.loads(jct_claim_task(task_id))
+        result = json.loads(dct_claim_task(task_id))
         assert task_id in _active_claims
         assert _active_claims[task_id]["run_id"] == result["run_id"]
 
@@ -269,16 +269,16 @@ class TestClaimTask:
 class TestGetContext:
     def test_get_context_for_claimed_task(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        jct_claim_task(task_id)
+        dct_claim_task(task_id)
 
-        result = json.loads(jct_get_context(task_id))
+        result = json.loads(dct_get_context(task_id))
         assert result["success"] is True
         assert result["task_id"] == task_id
         assert "issue" in result
         assert "context_packet" in result
 
     def test_get_context_nonexistent_task(self):
-        result = json.loads(jct_get_context("nonexistent-id"))
+        result = json.loads(dct_get_context("nonexistent-id"))
         assert result["success"] is False
         assert result["error"]["code"] == "TASK_NOT_FOUND"
 
@@ -291,10 +291,10 @@ class TestGetContext:
 class TestReportArtifact:
     def test_report_with_content(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        jct_claim_task(task_id)
+        dct_claim_task(task_id)
 
         result = json.loads(
-            jct_report_artifact(
+            dct_report_artifact(
                 task_id=task_id,
                 title="Code changes",
                 artifact_type="code_patch",
@@ -313,10 +313,10 @@ class TestReportArtifact:
         from devops_control_tower.db.cwom_models import CWOMArtifactModel
 
         task_id = _seed_queued_task(db)
-        jct_claim_task(task_id)
+        dct_claim_task(task_id)
 
         result = json.loads(
-            jct_report_artifact(
+            dct_report_artifact(
                 task_id=task_id,
                 title="Test results",
                 artifact_type="log",
@@ -339,7 +339,7 @@ class TestReportArtifact:
         # Need to claim to make it running first, otherwise task won't be found
         # as running. The tool should still work if task exists but no claim.
         result = json.loads(
-            jct_report_artifact(
+            dct_report_artifact(
                 task_id=task_id,
                 title="Orphan",
                 artifact_type="doc",
@@ -359,10 +359,10 @@ class TestReportArtifact:
 class TestCompleteTask:
     def test_success_triggers_prove(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        jct_claim_task(task_id)
+        dct_claim_task(task_id)
 
         # Report an artifact first
-        jct_report_artifact(
+        dct_report_artifact(
             task_id=task_id,
             title="Output",
             artifact_type="doc",
@@ -370,7 +370,7 @@ class TestCompleteTask:
         )
 
         result = json.loads(
-            jct_complete_task(
+            dct_complete_task(
                 task_id=task_id,
                 success=True,
                 summary="Work completed successfully",
@@ -389,10 +389,10 @@ class TestCompleteTask:
 
     def test_failure_sets_failed(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        jct_claim_task(task_id)
+        dct_claim_task(task_id)
 
         result = json.loads(
-            jct_complete_task(
+            dct_complete_task(
                 task_id=task_id,
                 success=False,
                 summary="Could not complete",
@@ -412,14 +412,14 @@ class TestCompleteTask:
 
         old = cfg_mod.settings
         cfg_mod.settings = cfg_mod.Settings(
-            jct_review_auto_approve=True,
-            jct_review_auto_approve_verdicts="pass",
+            dct_review_auto_approve=True,
+            dct_review_auto_approve_verdicts="pass",
         )
 
         try:
             task_id = _seed_queued_task(db)
-            jct_claim_task(task_id)
-            jct_report_artifact(
+            dct_claim_task(task_id)
+            dct_report_artifact(
                 task_id=task_id,
                 title="Output",
                 artifact_type="doc",
@@ -427,7 +427,7 @@ class TestCompleteTask:
             )
 
             result = json.loads(
-                jct_complete_task(
+                dct_complete_task(
                     task_id=task_id,
                     success=True,
                     summary="All done",
@@ -446,7 +446,7 @@ class TestCompleteTask:
         task_id = _seed_queued_task(db)
         # Don't claim — task is still queued
         result = json.loads(
-            jct_complete_task(
+            dct_complete_task(
                 task_id=task_id,
                 success=True,
                 summary="test",
@@ -457,10 +457,10 @@ class TestCompleteTask:
 
     def test_complete_clears_active_claim(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        jct_claim_task(task_id)
+        dct_claim_task(task_id)
         assert task_id in _active_claims
 
-        jct_complete_task(
+        dct_complete_task(
             task_id=task_id,
             success=True,
             summary="Done",
@@ -476,7 +476,7 @@ class TestCompleteTask:
 class TestEnqueueTask:
     def test_enqueue_creates_task(self, db, trace_dir):
         result = json.loads(
-            jct_enqueue_task(
+            dct_enqueue_task(
                 objective="Add a hello endpoint",
                 operation="code_change",
                 target_repo="testorg/api",
@@ -491,7 +491,7 @@ class TestEnqueueTask:
 
     def test_enqueue_creates_cwom(self, db, trace_dir):
         result = json.loads(
-            jct_enqueue_task(
+            dct_enqueue_task(
                 objective="Write docs",
                 operation="docs",
                 target_repo="testorg/docs-repo",
@@ -505,7 +505,7 @@ class TestEnqueueTask:
 
     def test_enqueue_policy_rejection(self, db, trace_dir):
         result = json.loads(
-            jct_enqueue_task(
+            dct_enqueue_task(
                 objective="Hack the mainframe",
                 operation="code_change",
                 target_repo="evil-org/bad-repo",
@@ -519,7 +519,7 @@ class TestEnqueueTask:
         key = f"idem-{uuid.uuid4().hex[:8]}"
 
         r1 = json.loads(
-            jct_enqueue_task(
+            dct_enqueue_task(
                 objective="First attempt",
                 operation="analysis",
                 target_repo="testorg/repo",
@@ -529,7 +529,7 @@ class TestEnqueueTask:
         assert r1["success"] is True
 
         r2 = json.loads(
-            jct_enqueue_task(
+            dct_enqueue_task(
                 objective="Duplicate attempt",
                 operation="analysis",
                 target_repo="testorg/repo",
@@ -548,49 +548,49 @@ class TestEnqueueTask:
 class TestObservationTools:
     def test_get_task(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        result = json.loads(jct_get_task(task_id))
+        result = json.loads(dct_get_task(task_id))
 
         assert result["success"] is True
         assert result["task"]["task_id"] == task_id
 
     def test_get_task_not_found(self):
-        result = json.loads(jct_get_task("nonexistent"))
+        result = json.loads(dct_get_task("nonexistent"))
         assert result["success"] is False
         assert result["error"]["code"] == "TASK_NOT_FOUND"
 
     def test_get_run(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        claim = json.loads(jct_claim_task(task_id))
+        claim = json.loads(dct_claim_task(task_id))
         run_id = claim["run_id"]
 
-        result = json.loads(jct_get_run(run_id))
+        result = json.loads(dct_get_run(run_id))
         assert result["success"] is True
         assert result["run"]["id"] == run_id
         assert result["run"]["mode"] == "agent"
 
     def test_get_run_not_found(self):
-        result = json.loads(jct_get_run("nonexistent"))
+        result = json.loads(dct_get_run("nonexistent"))
         assert result["success"] is False
         assert result["error"]["code"] == "RUN_NOT_FOUND"
 
     def test_get_evidence(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        claim = json.loads(jct_claim_task(task_id))
+        claim = json.loads(dct_claim_task(task_id))
         run_id = claim["run_id"]
 
-        jct_report_artifact(
+        dct_report_artifact(
             task_id=task_id,
             title="Output",
             artifact_type="doc",
             content="Content",
         )
-        jct_complete_task(
+        dct_complete_task(
             task_id=task_id,
             success=True,
             summary="Done",
         )
 
-        result = json.loads(jct_get_evidence(run_id))
+        result = json.loads(dct_get_evidence(run_id))
         assert result["success"] is True
         assert "evidence_pack" in result
         assert result["evidence_pack"]["verdict"] in (
@@ -600,16 +600,16 @@ class TestObservationTools:
         )
 
     def test_get_evidence_not_found(self):
-        result = json.loads(jct_get_evidence("nonexistent"))
+        result = json.loads(dct_get_evidence("nonexistent"))
         assert result["success"] is False
         assert result["error"]["code"] == "EVIDENCE_NOT_FOUND"
 
     def test_get_audit_trail(self, db, trace_dir):
         task_id = _seed_queued_task(db)
-        claim = json.loads(jct_claim_task(task_id))
+        claim = json.loads(dct_claim_task(task_id))
         run_id = claim["run_id"]
 
-        result = json.loads(jct_get_audit_trail(entity_kind="Run", entity_id=run_id))
+        result = json.loads(dct_get_audit_trail(entity_kind="Run", entity_id=run_id))
         assert result["success"] is True
         assert result["count"] >= 1
         # Should have at least the "created" audit entry
@@ -623,13 +623,13 @@ class TestObservationTools:
 
 class TestReviewTools:
     def test_list_pending_reviews_empty(self):
-        result = json.loads(jct_list_pending_reviews())
+        result = json.loads(dct_list_pending_reviews())
         assert result["success"] is True
         assert result["count"] == 0
 
     def test_submit_review_invalid_decision(self, db, trace_dir):
         result = json.loads(
-            jct_submit_review(
+            dct_submit_review(
                 evidence_pack_id="fake",
                 decision="maybe",
                 reason="not sure",
@@ -640,7 +640,7 @@ class TestReviewTools:
 
     def test_submit_review_not_found(self, db, trace_dir):
         result = json.loads(
-            jct_submit_review(
+            dct_submit_review(
                 evidence_pack_id="nonexistent",
                 decision="approved",
                 reason="looks good",
@@ -660,7 +660,7 @@ class TestFullWorkflow:
         """End-to-end: enqueue → claim → report → complete → evidence."""
         # 1. Enqueue
         enqueue = json.loads(
-            jct_enqueue_task(
+            dct_enqueue_task(
                 objective="Add hello endpoint to API",
                 operation="code_change",
                 target_repo="testorg/api-service",
@@ -671,23 +671,23 @@ class TestFullWorkflow:
         task_id = enqueue["task_id"]
 
         # 2. List and verify
-        tasks = json.loads(jct_list_tasks())
+        tasks = json.loads(dct_list_tasks())
         task_ids = [t["task_id"] for t in tasks["tasks"]]
         assert task_id in task_ids
 
         # 3. Claim
-        claim = json.loads(jct_claim_task(task_id))
+        claim = json.loads(dct_claim_task(task_id))
         assert claim["success"] is True
         assert claim["run_id"] is not None
         run_id = claim["run_id"]
 
         # 4. Get context
-        ctx = json.loads(jct_get_context(task_id))
+        ctx = json.loads(dct_get_context(task_id))
         assert ctx["success"] is True
 
         # 5. Report artifacts
         art = json.loads(
-            jct_report_artifact(
+            dct_report_artifact(
                 task_id=task_id,
                 title="Code diff",
                 artifact_type="code_patch",
@@ -698,7 +698,7 @@ class TestFullWorkflow:
 
         # 6. Complete
         complete = json.loads(
-            jct_complete_task(
+            dct_complete_task(
                 task_id=task_id,
                 success=True,
                 summary="Added hello endpoint",
@@ -709,16 +709,16 @@ class TestFullWorkflow:
         assert "evidence_pack" in complete
 
         # 7. Verify via observation tools
-        task_detail = json.loads(jct_get_task(task_id))
+        task_detail = json.loads(dct_get_task(task_id))
         assert task_detail["task"]["status"] == "completed"
 
-        run_detail = json.loads(jct_get_run(run_id))
+        run_detail = json.loads(dct_get_run(run_id))
         assert run_detail["success"] is True
 
-        evidence = json.loads(jct_get_evidence(run_id))
+        evidence = json.loads(dct_get_evidence(run_id))
         assert evidence["success"] is True
 
-        audit = json.loads(jct_get_audit_trail(entity_kind="Run", entity_id=run_id))
+        audit = json.loads(dct_get_audit_trail(entity_kind="Run", entity_id=run_id))
         assert audit["count"] >= 1
 
 
@@ -735,27 +735,27 @@ from datetime import timedelta  # noqa: E402
 
 @contextmanager
 def _as_actor(actor):
-    """Temporarily run MCP tools as a different JCT_ACTOR_ID (None = unset)."""
+    """Temporarily run MCP tools as a different DCT_ACTOR_ID (None = unset)."""
     from devops_control_tower import config as cfg_mod
 
-    old = cfg_mod.settings.jct_actor_id
-    cfg_mod.settings.jct_actor_id = actor
+    old = cfg_mod.settings.dct_actor_id
+    cfg_mod.settings.dct_actor_id = actor
     try:
         yield
     finally:
-        cfg_mod.settings.jct_actor_id = old
+        cfg_mod.settings.dct_actor_id = old
 
 
 def _claimed_task(db, budget=300):
     task_id = json.loads(
-        jct_enqueue_task(
+        dct_enqueue_task(
             objective="Lease/identity test",
             operation="analysis",
             target_repo="testorg/test-repo",
             time_budget_seconds=budget,
         )
     )["task_id"]
-    claim = json.loads(jct_claim_task(task_id))
+    claim = json.loads(dct_claim_task(task_id))
     assert claim["success"], claim
     return task_id, claim
 
@@ -763,10 +763,10 @@ def _claimed_task(db, budget=300):
 def _completed_for_review(db):
     """Enqueue, claim, report and complete as the default executor (manual review)."""
     task_id, claim = _claimed_task(db)
-    jct_report_artifact(
+    dct_report_artifact(
         task_id=task_id, title="Report", artifact_type="doc", content="findings"
     )
-    done = json.loads(jct_complete_task(task_id=task_id, success=True, summary="ok"))
+    done = json.loads(dct_complete_task(task_id=task_id, success=True, summary="ok"))
     assert done["success"], done
     return task_id, claim["run_id"], done["evidence_pack"]["id"]
 
@@ -783,10 +783,10 @@ class TestExecutorIdentity:
     def test_claim_refused_without_actor(self, db, trace_dir):
         task_id = _seed_queued_task(db)
         with _as_actor(None):
-            result = json.loads(jct_claim_task(task_id))
+            result = json.loads(dct_claim_task(task_id))
         assert result["success"] is False
         assert result["error"]["code"] == "ACTOR_NOT_CONFIGURED"
-        task = json.loads(jct_get_task(task_id))["task"]
+        task = json.loads(dct_get_task(task_id))["task"]
         assert task["status"] == "queued"
 
     def test_claim_records_actor_everywhere(self, db, trace_dir):
@@ -796,10 +796,10 @@ class TestExecutorIdentity:
 
         with _as_actor("Codex@codejourney"):
             task_id, claim = _claimed_task(db)
-            jct_report_artifact(
+            dct_report_artifact(
                 task_id=task_id, title="R", artifact_type="doc", content="x"
             )
-            jct_complete_task(task_id=task_id, success=True, summary="ok")
+            dct_complete_task(task_id=task_id, success=True, summary="ok")
 
         assert claim["executor"] == "Codex@codejourney"
         task = db.query(TaskModel).filter(TaskModel.id == task_id).first()
@@ -820,11 +820,11 @@ class TestExecutorIdentity:
         task_id, claim = _claimed_task(db)
         with _as_actor("Someone@else"):
             no_token = json.loads(
-                jct_complete_task(task_id=task_id, success=True, summary="hijack")
+                dct_complete_task(task_id=task_id, success=True, summary="hijack")
             )
             assert no_token["error"]["code"] == "CLAIM_TOKEN_REQUIRED"
             result = json.loads(  # even knowing the holder's generation
-                jct_complete_task(
+                dct_complete_task(
                     task_id=task_id,
                     success=True,
                     summary="hijack",
@@ -839,7 +839,7 @@ class TestNoSelfReview:
     def test_mcp_self_review_refused(self, db, trace_dir):
         _, _, ep_id = _completed_for_review(db)
         result = json.loads(
-            jct_submit_review(
+            dct_submit_review(
                 evidence_pack_id=ep_id, decision="approved", reason="lgtm"
             )
         )
@@ -849,7 +849,7 @@ class TestNoSelfReview:
     def test_mcp_review_ignores_reviewer_name_for_identity(self, db, trace_dir):
         _, _, ep_id = _completed_for_review(db)
         result = json.loads(
-            jct_submit_review(
+            dct_submit_review(
                 evidence_pack_id=ep_id,
                 decision="approved",
                 reason="lgtm",
@@ -864,7 +864,7 @@ class TestNoSelfReview:
         _, run_id, ep_id = _completed_for_review(db)
         with _as_actor("Reviewer@codejourney"):
             result = json.loads(
-                jct_submit_review(
+                dct_submit_review(
                     evidence_pack_id=ep_id, decision="approved", reason="checked"
                 )
             )
@@ -931,7 +931,7 @@ class TestArtifactDigest:
         expected = hashlib.sha256(content.encode("utf-8")).hexdigest()
         task_id, _ = _claimed_task(db)
         art = json.loads(
-            jct_report_artifact(
+            dct_report_artifact(
                 task_id=task_id,
                 title="findings.md",
                 artifact_type="doc",
@@ -958,11 +958,11 @@ class TestArtifactDigest:
     def test_final_manifest_lists_digest_and_executor(self, db, trace_dir):
         task_id, claim = _claimed_task(db)
         art = json.loads(
-            jct_report_artifact(
+            dct_report_artifact(
                 task_id=task_id, title="out", artifact_type="doc", content="abc"
             )
         )
-        jct_complete_task(task_id=task_id, success=True, summary="ok")
+        dct_complete_task(task_id=task_id, success=True, summary="ok")
         manifest_path = os.path.join(trace_dir, claim["run_id"], "manifest.json")
         with open(manifest_path) as fh:
             manifest = json.load(fh)
@@ -992,10 +992,10 @@ class TestClaimLeases:
         task_id, claim = _claimed_task(db)
         _expire_lease(db, task_id)
 
-        listed = json.loads(jct_list_tasks())  # queued tasks only
+        listed = json.loads(dct_list_tasks())  # queued tasks only
         assert task_id not in [t["task_id"] for t in listed["tasks"]]
 
-        task = json.loads(jct_get_task(task_id))["task"]
+        task = json.loads(dct_get_task(task_id))["task"]
         assert task["status"] == "held"
         assert task["held_reason"] and "not confirmed" in task["held_reason"]
         run = db.query(CWOMRunModel).filter(CWOMRunModel.id == claim["run_id"]).first()
@@ -1018,10 +1018,10 @@ class TestClaimLeases:
 
         task_id, first = _claimed_task(db)
         _expire_lease(db, task_id)
-        json.loads(jct_list_tasks())  # triggers the hold
+        json.loads(dct_list_tasks())  # triggers the hold
 
         with _as_actor("Second@executor"):
-            blocked = json.loads(jct_claim_task(task_id))
+            blocked = json.loads(dct_claim_task(task_id))
         assert blocked["success"] is False
 
         resolve_held_task(
@@ -1033,19 +1033,19 @@ class TestClaimLeases:
             termination_confirmed=True,
         )
         with _as_actor("Second@executor"):
-            second = json.loads(jct_claim_task(task_id))
+            second = json.loads(dct_claim_task(task_id))
         assert second["success"] is True, second
         assert second["run_id"] != first["run_id"]
 
         late = json.loads(
-            jct_complete_task(task_id=task_id, success=True, summary="late")
+            dct_complete_task(task_id=task_id, success=True, summary="late")
         )
         assert late["success"] is False
         assert late["error"]["code"] in ("CLAIM_NOT_HELD", "CLAIM_LOST")
 
         with _as_actor("Second@executor"):
             ok = json.loads(
-                jct_complete_task(task_id=task_id, success=True, summary="ok")
+                dct_complete_task(task_id=task_id, success=True, summary="ok")
             )
         assert ok["success"] is True, ok
 
@@ -1055,7 +1055,7 @@ class TestClaimLeases:
 
         task_id, first = _claimed_task(db)
         _expire_lease(db, task_id)
-        json.loads(jct_list_tasks())  # hold
+        json.loads(dct_list_tasks())  # hold
         stale_claim = dict(_active_claims[task_id])
         _active_claims.clear()  # simulate a new session for the same identity
         resolve_held_task(
@@ -1066,11 +1066,11 @@ class TestClaimLeases:
             "confirmed gone",
             termination_confirmed=True,
         )
-        second = json.loads(jct_claim_task(task_id))
+        second = json.loads(dct_claim_task(task_id))
         assert second["success"] is True
         _active_claims[task_id] = stale_claim  # the old session still holds the old run
         late = json.loads(  # the old session presents the generation it was issued
-            jct_complete_task(
+            dct_complete_task(
                 task_id=task_id,
                 success=True,
                 summary="late",
@@ -1084,7 +1084,7 @@ class TestClaimLeases:
         task_id, _ = _claimed_task(db)
         _expire_lease(db, task_id)
         result = json.loads(
-            jct_report_artifact(
+            dct_report_artifact(
                 task_id=task_id, title="late", artifact_type="doc", content="x"
             )
         )
@@ -1100,13 +1100,13 @@ class TestClaimLeases:
 
         task_id, _ = _claimed_task(db)
         assert process_expired_leases(db) == {"held": [], "requeued": []}
-        assert json.loads(jct_get_task(task_id))["task"]["status"] == "running"
+        assert json.loads(dct_get_task(task_id))["task"]["status"] == "running"
 
     def test_completion_clears_lease(self, db, trace_dir):
         from devops_control_tower.db.models import TaskModel
 
         task_id, _ = _claimed_task(db)
-        jct_complete_task(task_id=task_id, success=True, summary="ok")
+        dct_complete_task(task_id=task_id, success=True, summary="ok")
         task = db.query(TaskModel).filter(TaskModel.id == task_id).first()
         assert task.lease_expires_at is None
 

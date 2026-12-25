@@ -1,5 +1,5 @@
 """
-JCT Worker - processes queued tasks and produces trace folders.
+DCT Worker - processes queued tasks and produces trace folders.
 
 v0 spine: queued task → Worker → trace folder
 

@@ -29,7 +29,7 @@ NC='\033[0m' # No Color
 RUN_ID=$(date +%s)
 
 # Trace root
-TRACE_ROOT="${JCT_TRACE_ROOT:-file:///tmp/jct-test-runs}"
+TRACE_ROOT="${DCT_TRACE_ROOT:-file:///tmp/dct-test-runs}"
 TRACE_PATH="${TRACE_ROOT#file://}"
 
 echo "=============================================="
@@ -141,7 +141,7 @@ echo "  Issue ID: $CWOM_ISSUE_ID"
 echo ""
 echo "=== Test 2: Run Worker (with Prove step) ==="
 
-export JCT_TRACE_ROOT="$TRACE_ROOT"
+export DCT_TRACE_ROOT="$TRACE_ROOT"
 
 # Run worker
 echo "Starting worker..."

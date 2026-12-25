@@ -1,4 +1,4 @@
-"""Policy module for JCT task governance and normalization."""
+"""Policy module for DCT task governance and normalization."""
 
 from .task_gate import PolicyError, evaluate
 

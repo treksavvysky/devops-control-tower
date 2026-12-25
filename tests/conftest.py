@@ -16,10 +16,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 # Set test environment variables BEFORE importing application code
-os.environ["JCT_ALLOWED_REPO_PREFIXES"] = "testorg/"
+os.environ["DCT_ALLOWED_REPO_PREFIXES"] = "testorg/"
 # MCP executor identity for tests (DEVOPS-CON-3); tests that need another
 # identity patch config.settings.
-os.environ.setdefault("JCT_ACTOR_ID", "test-executor@pytest")
+os.environ.setdefault("DCT_ACTOR_ID", "test-executor@pytest")
 
 # App imports must follow the environment setup above.
 from devops_control_tower.core.orchestrator import Orchestrator  # noqa: E402

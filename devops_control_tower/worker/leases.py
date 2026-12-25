@@ -73,7 +73,7 @@ def _as_utc(value: datetime) -> datetime:
 def lease_expiry(time_budget_seconds: int, now: Optional[datetime] = None) -> datetime:
     """Lease deadline: time budget plus the configured grace period."""
     now = now or datetime.now(timezone.utc)
-    grace = get_settings().jct_lease_grace_seconds
+    grace = get_settings().dct_lease_grace_seconds
     return now + timedelta(seconds=int(time_budget_seconds or 0) + grace)
 
 

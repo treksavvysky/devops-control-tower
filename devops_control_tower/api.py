@@ -122,7 +122,7 @@ class McpAuthMiddleware:
 
             if is_mcp and not is_message_with_session:
                 settings = get_settings()
-                if settings.jct_api_key:
+                if settings.dct_api_key:
                     auth_header = request.headers.get("authorization")
                     token = None
                     if auth_header and auth_header.startswith("Bearer "):
@@ -130,7 +130,7 @@ class McpAuthMiddleware:
                     if not token:
                         token = request.query_params.get("api_key")
 
-                    if token != settings.jct_api_key:
+                    if token != settings.dct_api_key:
                         response = JSONResponse(
                             status_code=401,
                             content={"detail": "Invalid or missing API key"},
@@ -365,7 +365,7 @@ async def create_event(
         raise HTTPException(status_code=500, detail=f"Failed to create event: {str(e)}")
 
 
-# Task Management Endpoints (JCT V1 Task Spec)
+# Task Management Endpoints (DCT V1 Task Spec)
 @app.post(
     "/tasks/enqueue",
     operation_id="enqueueTask",
@@ -382,7 +382,7 @@ async def enqueue_task(
     """
     Enqueue a task for execution.
 
-    This endpoint implements the JCT V1 Task Spec. It creates a database row
+    This endpoint implements the DCT V1 Task Spec. It creates a database row
     for the task and queues it for processing by a worker.
 
     Sprint-0 Trace ID:

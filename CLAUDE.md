@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-DevOps Control Tower (JCT - Jules Control Tower) is an orchestration backbone for AI-assisted development operations. It manages task execution and recording through a FastAPI-based system with database persistence.
+DevOps Control Tower (DCT) is an orchestration backbone for AI-assisted development operations. It manages task execution and recording through a FastAPI-based system with database persistence.
 
 **Current Focus (v0 Spine):** The minimal viable path through all 5 pipeline steps. Advanced features (LLM workflows, monitoring agents, event routing) are disabled until the spine is validated.
 
@@ -70,7 +70,7 @@ devops_control_tower/
 │   └── migrations/      # Alembic migrations (single directory)
 ├── core/
 │   └── enhanced_orchestrator.py  # Global singleton, DB-integrated
-├── mcp.py               # JCT MCP server (FastMCP, 12 tools for Claude Code integration)
+├── mcp.py               # DCT MCP server (FastMCP, 12 tools for Claude Code integration)
 ├── agents/base.py       # BaseAgent (abstract), AIAgent (LLM-enabled)
 └── worker/              # v0 Worker
     ├── loop.py          # Main worker loop (poll, claim, execute, prove, complete)
@@ -107,7 +107,7 @@ devops_control_tower/
 The policy gate (`policy/task_gate.py`) validates tasks before persistence:
 
 - `operation`: must be `code_change`, `docs`, `analysis`, or `ops`
-- `target.repo`: must match `JCT_ALLOWED_REPO_PREFIXES` (empty = deny all)
+- `target.repo`: must match `DCT_ALLOWED_REPO_PREFIXES` (empty = deny all)
 - `constraints.time_budget_seconds`: 30-86400
 - `allow_network=true`: DENIED in V1
 - `allow_secrets=true`: DENIED in V1
@@ -145,11 +145,11 @@ Use `?create_cwom=true` on `/tasks/enqueue` to auto-create CWOM objects.
 
 ```bash
 DATABASE_URL=sqlite:///./devops_control_tower.db  # Or postgresql://...
-JCT_ALLOWED_REPO_PREFIXES=myorg/,partnerorg/      # Empty = deny all repos
-JCT_TRACE_ROOT=file:///var/lib/jct/runs           # Trace storage (file:// or s3://)
+DCT_ALLOWED_REPO_PREFIXES=myorg/,partnerorg/      # Empty = deny all repos
+DCT_TRACE_ROOT=file:///var/lib/dct/runs           # Trace storage (file:// or s3://)
 WORKER_POLL_INTERVAL=5                             # Seconds between polls
-JCT_REVIEW_AUTO_APPROVE=false                      # Auto-approve passing evidence packs
-JCT_REVIEW_AUTO_APPROVE_VERDICTS=pass              # Verdicts that qualify for auto-approve
+DCT_REVIEW_AUTO_APPROVE=false                      # Auto-approve passing evidence packs
+DCT_REVIEW_AUTO_APPROVE_VERDICTS=pass              # Verdicts that qualify for auto-approve
 DEBUG=false
 API_PORT=8000
 OPENAI_API_KEY=...     # For AI agents
@@ -167,7 +167,7 @@ ANTHROPIC_API_KEY=...  # For AI agents
 
 Tests use in-memory SQLite with `StaticPool`. The conftest patches `db_base.SessionLocal` **before** importing the app, so the orchestrator (which creates its own sessions) also uses the test DB. Import order matters:
 
-1. `os.environ.setdefault("JCT_ALLOWED_REPO_PREFIXES", "testorg/")` — set env before app import
+1. `os.environ.setdefault("DCT_ALLOWED_REPO_PREFIXES", "testorg/")` — set env before app import
 2. Patch `db_base.SessionLocal = TestSessionLocal` — before app import
 3. `from devops_control_tower.api import app` — import app after patching
 4. `app.dependency_overrides[get_db] = override_get_db` — for route-injected sessions
@@ -181,7 +181,7 @@ Key test files:
 - `tests/test_cwom_*.py` - CWOM schemas, DB, API, integration
 - `tests/test_cwom_crud_integration.py` - Phase 3: DB round-trips, relationships, join table queries, causality chain (55 tests)
 - `tests/test_audit_log.py` - AuditLog model and service
-- `tests/test_mcp_server.py` - JCT MCP server tools (35 tests, 9 classes)
+- `tests/test_mcp_server.py` - DCT MCP server tools (35 tests, 9 classes)
 
 ### Integration test scripts (require running server + `jq`)
 
@@ -233,7 +233,7 @@ The core operating model: **Turn fuzzy intent into audited, deterministic work.*
 - Writes evidence folder `evidence/<evidence_pack_id>/`: verdict.json, collected.json, criteria/ (one folder per proof attempt; the pack's `evidence_uri` names it)
 
 **Step 5: Review → Merge Gate**
-- After Prove, worker checks review policy (`JCT_REVIEW_AUTO_APPROVE`)
+- After Prove, worker checks review policy (`DCT_REVIEW_AUTO_APPROVE`)
 - Auto-approve: If enabled AND verdict qualifies, creates ReviewDecision(approved, system), Issue/Run stay `done`
 - Manual review: Otherwise, Issue/Run transition to `under_review`, await `POST /cwom/reviews`
 - On approved: Issue/Run → `done`. On rejected/needs_changes: Issue/Run → `failed`
@@ -247,7 +247,7 @@ The core operating model: **Turn fuzzy intent into audited, deterministic work.*
 - **v0 Pipeline** (Steps 1-5 Complete): Intake → Gate → Work → Prove → Review
 - **Phase 3 CRUD Integration Tests** (Complete): 55 tests covering DB round-trips, relationships, join table queries, full causality chain, immutability, status transitions, audit trails
 - **Phase 4 CI Verification** (Complete): Fresh DB migration verification (SQLite + PostgreSQL) in CI
-- **JCT MCP Server** (Complete): 12 tools for Claude Code integration, shared pipeline extraction, 35 tests
+- **DCT MCP Server** (Complete): 12 tools for Claude Code integration, shared pipeline extraction, 35 tests
 
 Progress docs:
 - `STAGE-01-SUMMARY.md`
@@ -343,7 +343,7 @@ python -m devops_control_tower.worker --poll-interval 10 --executor stub
 ### Trace Folder Structure
 
 ```
-/var/lib/jct/runs/{run_id}/
+/var/lib/dct/runs/{run_id}/
 ├── manifest.json       # Run metadata, timestamps, status, result
 ├── events.jsonl        # Structured events (machine-parseable)
 ├── trace.log           # Human-readable execution log
@@ -393,7 +393,7 @@ Three task endpoints are exposed for ChatGPT custom GPTs:
 | `GET /tasks/{id}` | `getTask` | Get task by ID |
 | `GET /tasks` | `listTasks` | List tasks with filters |
 
-**Auth:** Set `JCT_API_KEY` to enable bearer token auth. Leave unset for no auth.
+**Auth:** Set `DCT_API_KEY` to enable bearer token auth. Leave unset for no auth.
 
 **OpenAPI Spec:** `GET /openapi-gpt.json` returns a filtered spec for ChatGPT Actions.
 
@@ -401,18 +401,18 @@ Three task endpoints are exposed for ChatGPT custom GPTs:
 
 **Setup in ChatGPT:**
 1. Deploy the API to a public HTTPS endpoint
-2. Set `JCT_API_KEY` and `JCT_API_BASE_URL` environment variables
+2. Set `DCT_API_KEY` and `DCT_API_BASE_URL` environment variables
 3. In the GPT builder, import the schema from `https://your-domain/openapi-gpt.json`
 4. Set authentication to "API Key" with "Bearer" type, paste the key
 5. Copy contents of `docs/gpt-actions-instructions.md` into the GPT's instructions
 
-## JCT MCP Server
+## DCT MCP Server
 
 The MCP server lets Claude Code act as a real executor — claiming tasks, doing work with native tools, and reporting results back through MCP tool calls. This eliminates subprocess management, prompt synthesis, and output parsing.
 
 ```bash
 # Start MCP server (stdio transport)
-jct-mcp
+dct-mcp
 python -m devops_control_tower.mcp
 ```
 
@@ -422,16 +422,16 @@ Add to `.claude/settings.local.json` (or workspace `.mcp.json`):
 ```json
 {
   "mcpServers": {
-    "jct": {
+    "dct": {
       "command": "python3",
       "args": ["-m", "devops_control_tower.mcp"],
       "cwd": "/root/projects/devops-control-tower",
       "env": {
         "DATABASE_URL": "postgresql+psycopg2://devops:devops@localhost:5432/devops_control_tower",
-        "JCT_ALLOWED_REPO_PREFIXES": "testorg/,myorg/",
-        "JCT_TRACE_ROOT": "file:///tmp/jct-traces",
-        "JCT_REVIEW_AUTO_APPROVE": "true",
-        "JCT_REVIEW_AUTO_APPROVE_VERDICTS": "pass"
+        "DCT_ALLOWED_REPO_PREFIXES": "testorg/,myorg/",
+        "DCT_TRACE_ROOT": "file:///tmp/dct-traces",
+        "DCT_REVIEW_AUTO_APPROVE": "true",
+        "DCT_REVIEW_AUTO_APPROVE_VERDICTS": "pass"
       }
     }
   }
@@ -444,28 +444,28 @@ Add to `.claude/settings.local.json` (or workspace `.mcp.json`):
 
 | Tool | Category | Description |
 |------|----------|-------------|
-| `jct_list_tasks` | Lifecycle | List tasks by status (default: queued) |
-| `jct_claim_task` | Lifecycle | Atomically claim a queued task, creates Run with mode=agent |
-| `jct_get_context` | Lifecycle | Get ContextPacket + ConstraintSnapshot for a claimed task |
-| `jct_report_artifact` | Lifecycle | Upload an artifact (diff, log, file) to the trace store |
-| `jct_complete_task` | Lifecycle | Mark task done/failed, triggers prove + review pipeline |
-| `jct_get_task` | Observation | Get task details by ID |
-| `jct_get_run` | Observation | Get run details by ID |
-| `jct_get_evidence` | Observation | Get evidence pack by ID |
-| `jct_get_audit_trail` | Observation | Get audit log for any CWOM entity |
-| `jct_submit_review` | Review | Approve/reject an evidence pack |
-| `jct_list_pending_reviews` | Review | List evidence packs awaiting review |
-| `jct_enqueue_task` | Creation | Submit a new task (policy validated) |
+| `dct_list_tasks` | Lifecycle | List tasks by status (default: queued) |
+| `dct_claim_task` | Lifecycle | Atomically claim a queued task, creates Run with mode=agent |
+| `dct_get_context` | Lifecycle | Get ContextPacket + ConstraintSnapshot for a claimed task |
+| `dct_report_artifact` | Lifecycle | Upload an artifact (diff, log, file) to the trace store |
+| `dct_complete_task` | Lifecycle | Mark task done/failed, triggers prove + review pipeline |
+| `dct_get_task` | Observation | Get task details by ID |
+| `dct_get_run` | Observation | Get run details by ID |
+| `dct_get_evidence` | Observation | Get evidence pack by ID |
+| `dct_get_audit_trail` | Observation | Get audit log for any CWOM entity |
+| `dct_submit_review` | Review | Approve/reject an evidence pack |
+| `dct_list_pending_reviews` | Review | List evidence packs awaiting review |
+| `dct_enqueue_task` | Creation | Submit a new task (policy validated) |
 
 ### Agent Workflow
 
 ```
-1. jct_list_tasks()                          # Find queued work
-2. jct_claim_task(task_id)                   # Claim it (creates Run)
-3. jct_get_context(task_id)                  # Read briefing + constraints
+1. dct_list_tasks()                          # Find queued work
+2. dct_claim_task(task_id)                   # Claim it (creates Run)
+3. dct_get_context(task_id)                  # Read briefing + constraints
 4. ... do the work using Claude Code tools ...
-5. jct_report_artifact(task_id, name, content)  # Upload results
-6. jct_complete_task(task_id, success=true)   # Triggers prove + review
+5. dct_report_artifact(task_id, name, content)  # Upload results
+6. dct_complete_task(task_id, success=true)   # Triggers prove + review
 ```
 
 ### Implementation Notes
@@ -473,6 +473,6 @@ Add to `.claude/settings.local.json` (or workspace `.mcp.json`):
 - **Shared pipeline**: `worker/pipeline.py` contains `run_prove()` and `apply_review_policy()` used by both the worker loop and MCP server
 - **Run mode**: Worker creates runs with `mode="system"`, MCP creates with `mode="agent"` for audit differentiation
 - **In-memory claims**: `_active_claims` dict tracks task_id → run_id/trace_uri/store mappings, with DB fallback
-- **Design doc**: `docs/JCT-MCP-SERVER-DESIGN.md` has full tool specs, response shapes, and architecture details
+- **Design doc**: `docs/DCT-MCP-SERVER-DESIGN.md` has full tool specs, response shapes, and architecture details
 - **Tests**: `tests/test_mcp_server.py` — 35 tests across 9 classes
-- **Live test plan**: `docs/JCT-MCP-EXECUTOR-TEST-PLAN.md` — 8 scenarios for testing with Claude Code as executor
+- **Live test plan**: `docs/DCT-MCP-EXECUTOR-TEST-PLAN.md` — 8 scenarios for testing with Claude Code as executor

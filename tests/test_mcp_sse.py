@@ -4,8 +4,8 @@ from devops_control_tower.config import get_settings
 def test_mcp_sse_auth_failures(client):
     """Test that unauthorized requests to /mcp/ endpoints return 401."""
     settings = get_settings()
-    old_key = settings.jct_api_key
-    settings.jct_api_key = "test-secret-token"
+    old_key = settings.dct_api_key
+    settings.dct_api_key = "test-secret-token"
     try:
         # 1. GET /mcp/sse without credentials -> 401
         response = client.get("/mcp/sse")
@@ -22,14 +22,14 @@ def test_mcp_sse_auth_failures(client):
         response = client.post("/mcp/messages")
         assert response.status_code == 401
     finally:
-        settings.jct_api_key = old_key
+        settings.dct_api_key = old_key
 
 
 def test_mcp_sse_auth_success(client):
     """Test that authorized requests to /mcp/ endpoints are not blocked by auth."""
     settings = get_settings()
-    old_key = settings.jct_api_key
-    settings.jct_api_key = "test-secret-token"
+    old_key = settings.dct_api_key
+    settings.dct_api_key = "test-secret-token"
     try:
         # POST with correct credentials should pass the auth middleware
         # (returning 400 or 404 from the MCP handler, but NOT 401)
@@ -43,4 +43,4 @@ def test_mcp_sse_auth_success(client):
         response = client.post("/mcp/messages?api_key=test-secret-token")
         assert response.status_code != 401
     finally:
-        settings.jct_api_key = old_key
+        settings.dct_api_key = old_key

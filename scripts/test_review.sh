@@ -179,8 +179,8 @@ echo "  Issue ID: $TASK_ISSUE_ID"
 echo ""
 echo "=== Test 3: Run Worker ==="
 
-export JCT_TRACE_ROOT="${JCT_TRACE_ROOT:-file:///tmp/jct-review-test}"
-mkdir -p "${JCT_TRACE_ROOT#file://}"
+export DCT_TRACE_ROOT="${DCT_TRACE_ROOT:-file:///tmp/dct-review-test}"
+mkdir -p "${DCT_TRACE_ROOT#file://}"
 
 echo "Starting worker..."
 timeout 15s python3 -m devops_control_tower.worker --poll-interval 1 &

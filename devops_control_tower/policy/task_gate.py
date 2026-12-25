@@ -1,5 +1,5 @@
 """
-Policy gate for JCT V1 Task Specification.
+Policy gate for DCT V1 Task Specification.
 
 This module implements a pure, testable policy gate that evaluates and normalizes
 incoming tasks. It enforces governance rules and returns either a normalized task
@@ -8,13 +8,13 @@ or raises a PolicyError with a stable error code.
 Policy Rules (V1):
 - operation must be one of: code_change, docs, analysis, ops
 - target.repo must match an allowlist/prefix
-  (configured via JCT_ALLOWED_REPO_PREFIXES env var)
+  (configured via DCT_ALLOWED_REPO_PREFIXES env var)
 - constraints.time_budget_seconds must be in range [30, 86400]
 - constraints.allow_network must be false (V1 denies network access)
 - constraints.allow_secrets must be false (V1 denies secrets access)
 
 Configuration:
-- JCT_ALLOWED_REPO_PREFIXES: Comma-separated list of allowed repository prefixes
+- DCT_ALLOWED_REPO_PREFIXES: Comma-separated list of allowed repository prefixes
   (e.g., "myorg/,anotherorg/"). Empty or unset = deny all repositories.
 
 Normalization:
@@ -64,12 +64,12 @@ def _get_default_policy_config() -> "PolicyConfig":
     Get default policy config from environment settings.
 
     This lazy-loads the settings to avoid circular imports and
-    reads JCT_ALLOWED_REPO_PREFIXES from environment.
+    reads DCT_ALLOWED_REPO_PREFIXES from environment.
     """
     from devops_control_tower.config import settings
 
-    allowed_prefixes = _parse_repo_prefixes(settings.jct_allowed_repo_prefixes)
-    experiments = _parse_repo_prefixes(settings.jct_authorized_experiments)
+    allowed_prefixes = _parse_repo_prefixes(settings.dct_allowed_repo_prefixes)
+    experiments = _parse_repo_prefixes(settings.dct_authorized_experiments)
 
     return PolicyConfig(
         allowed_repo_prefixes=allowed_prefixes, authorized_experiments=experiments
@@ -191,7 +191,7 @@ def _validate_experiment(metadata: Optional[dict], config: PolicyConfig) -> None
         raise PolicyError(
             code="EXPERIMENT_NOT_AUTHORIZED",
             message=f"Experiment '{exp_id}' is not authorized "
-            "(JCT_AUTHORIZED_EXPERIMENTS).",
+            "(DCT_AUTHORIZED_EXPERIMENTS).",
         )
 
 
@@ -226,7 +226,7 @@ def evaluate(
     Args:
         task: The incoming task to evaluate
         config: Optional policy configuration. If not provided, reads from
-                environment variable JCT_ALLOWED_REPO_PREFIXES. Empty or
+                environment variable DCT_ALLOWED_REPO_PREFIXES. Empty or
                 unset environment variable = deny-by-default (no repos allowed).
 
     Returns:

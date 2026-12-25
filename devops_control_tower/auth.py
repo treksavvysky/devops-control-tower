@@ -1,10 +1,10 @@
 """
 Optional API key authentication for external integrations.
 
-When JCT_API_KEY is configured, requests must include:
+When DCT_API_KEY is configured, requests must include:
     Authorization: Bearer <key>
 
-When JCT_API_KEY is not configured, all requests pass through.
+When DCT_API_KEY is not configured, all requests pass through.
 """
 
 from typing import Optional
@@ -22,18 +22,18 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 async def verify_api_key(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
 ) -> Optional[str]:
-    """Verify API key if JCT_API_KEY is configured.
+    """Verify API key if DCT_API_KEY is configured.
 
     Returns the validated key or None if auth is disabled.
     Raises 401 if auth is enabled but key is missing/invalid.
     """
     settings = get_settings()
 
-    if not settings.jct_api_key:
+    if not settings.dct_api_key:
         # Auth disabled — pass through
         return None
 
-    if credentials is None or credentials.credentials != settings.jct_api_key:
+    if credentials is None or credentials.credentials != settings.dct_api_key:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing API key",

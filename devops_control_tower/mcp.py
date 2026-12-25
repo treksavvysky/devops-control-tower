@@ -1,14 +1,14 @@
 """
-JCT MCP Server — exposes control tower operations to Claude Code.
+DCT MCP Server — exposes control tower operations to Claude Code.
 
 Usage:
     python -m devops_control_tower.mcp          # stdio transport
-    jct-mcp                                      # via pyproject.toml entry point
+    dct-mcp                                      # via pyproject.toml entry point
 
 Claude Code configuration (.claude/settings.local.json):
     {
       "mcpServers": {
-        "jct": {
+        "dct": {
           "command": "python3",
           "args": ["-m", "devops_control_tower.mcp"]
         }
@@ -28,9 +28,9 @@ from mcp.server.transport_security import TransportSecuritySettings
 logger = logging.getLogger(__name__)
 
 server = FastMCP(
-    name="jct",
+    name="dct",
     instructions=(
-        "Jules Control Tower: AI-assisted development operations. "
+        "DevOps Control Tower: AI-assisted development operations. "
         "Claim tasks from the queue, read context and constraints, "
         "execute work, report artifacts, and complete tasks. "
         "All operations are audited with full causality tracking."
@@ -74,18 +74,18 @@ EXECUTOR_VERSION = "0.2.0"
 
 
 def _actor_id() -> Optional[str]:
-    """Identity this MCP server acts for (JCT_ACTOR_ID), or None if unset."""
+    """Identity this MCP server acts for (DCT_ACTOR_ID), or None if unset."""
     from devops_control_tower.config import get_settings
 
-    actor = (get_settings().jct_actor_id or "").strip()
+    actor = (get_settings().dct_actor_id or "").strip()
     return actor or None
 
 
 def _actor_missing_error() -> str:
     return _error(
         "ACTOR_NOT_CONFIGURED",
-        "This JCT MCP server has no executor identity (JCT_ACTOR_ID is unset).",
-        "Set JCT_ACTOR_ID in the MCP server's environment, e.g. Claude@codejourney.",
+        "This DCT MCP server has no executor identity (DCT_ACTOR_ID is unset).",
+        "Set DCT_ACTOR_ID in the MCP server's environment, e.g. Claude@codejourney.",
     )
 
 
@@ -122,7 +122,7 @@ def _claim_token(task_id: str, actor: str, claim_generation):
         return None, _error(
             "CLAIM_TOKEN_REQUIRED",
             f"claim_generation is required for task '{task_id}'.",
-            "Pass the claim_generation returned by jct_claim_task.",
+            "Pass the claim_generation returned by dct_claim_task.",
         )
     try:
         gen = int(claim_generation)
@@ -134,7 +134,7 @@ def _claim_token(task_id: str, actor: str, claim_generation):
 
 
 def _lifecycle_error(exc) -> str:
-    return _error(exc.code, exc.message, "Use jct_list_tasks and claim the task again.")
+    return _error(exc.code, exc.message, "Use dct_list_tasks and claim the task again.")
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +167,7 @@ def _get_active_claim(task_id: str, generation: int, db=None):
     if not runs:
         return None
     run = runs[0]
-    store = create_trace_store(get_settings().jct_trace_root, run.id)
+    store = create_trace_store(get_settings().dct_trace_root, run.id)
     return {
         "run_id": run.id,
         "trace_uri": run.artifact_root_uri or store.get_uri(),
@@ -182,13 +182,13 @@ def _get_active_claim(task_id: str, generation: int, db=None):
 
 
 @server.tool(
-    name="jct_list_tasks",
+    name="dct_list_tasks",
     description=(
-        "List tasks available in the JCT queue. Shows queued tasks by default. "
+        "List tasks available in the DCT queue. Shows queued tasks by default. "
         "Use this to see what work is available before claiming a task."
     ),
 )
-def jct_list_tasks(
+def dct_list_tasks(
     status: str = "queued",
     operation: Optional[str] = None,
     limit: int = 10,
@@ -230,7 +230,7 @@ def jct_list_tasks(
 
 
 @server.tool(
-    name="jct_claim_task",
+    name="dct_claim_task",
     description=(
         "Claim a queued task for execution. Atomically transitions the task from "
         "'queued' to 'running' and creates a CWOM Run. Returns the full task context "
@@ -238,7 +238,7 @@ def jct_list_tasks(
         "claimed by another worker, returns an error."
     ),
 )
-def jct_claim_task(task_id: str) -> str:
+def dct_claim_task(task_id: str) -> str:
     """Claim a queued task for execution."""
     db = _get_db()
     try:
@@ -276,7 +276,7 @@ def jct_claim_task(task_id: str) -> str:
             return _error(
                 "TASK_NOT_FOUND",
                 f"Task '{task_id}' not found.",
-                "Use jct_list_tasks to find available tasks.",
+                "Use dct_list_tasks to find available tasks.",
             )
 
         if task.status != "queued":
@@ -284,7 +284,7 @@ def jct_claim_task(task_id: str) -> str:
                 "TASK_ALREADY_CLAIMED",
                 f"Task '{task_id}' is no longer queued "
                 f"(current status: {task.status}).",
-                "Use jct_list_tasks to find another available task.",
+                "Use dct_list_tasks to find another available task.",
             )
 
         # Atomic claim through the lifecycle module: queued → running, new
@@ -298,7 +298,7 @@ def jct_claim_task(task_id: str) -> str:
             return _error(
                 "TASK_ALREADY_CLAIMED",
                 f"Task '{task_id}' was claimed by another worker.",
-                "Use jct_list_tasks to find another available task.",
+                "Use dct_list_tasks to find another available task.",
             )
 
         db.refresh(task)
@@ -319,7 +319,7 @@ def jct_claim_task(task_id: str) -> str:
 
             if issue:
                 run_id = str(uuid.uuid4())
-                trace_uri = get_trace_uri(settings.jct_trace_root, run_id)
+                trace_uri = get_trace_uri(settings.dct_trace_root, run_id)
 
                 run = CWOMRunModel(
                     id=run_id,
@@ -398,7 +398,7 @@ def jct_claim_task(task_id: str) -> str:
                     constraint_snapshot_data = cs.to_dict()
 
             # Initialize trace store and cache claim
-            store = create_trace_store(settings.jct_trace_root, run_id)
+            store = create_trace_store(settings.dct_trace_root, run_id)
             _active_claims[task_id] = {
                 "run_id": run_id,
                 "trace_uri": trace_uri,
@@ -453,14 +453,14 @@ def jct_claim_task(task_id: str) -> str:
 
 
 @server.tool(
-    name="jct_get_context",
+    name="dct_get_context",
     description=(
         "Get the full context packet and constraint snapshot for a task. "
         "Use this to understand the detailed requirements, prior art, "
         "acceptance criteria, and operating constraints for your current task."
     ),
 )
-def jct_get_context(task_id: str) -> str:
+def dct_get_context(task_id: str) -> str:
     """Get context packet and constraints for a claimed task."""
     db = _get_db()
     try:
@@ -523,14 +523,14 @@ def jct_get_context(task_id: str) -> str:
 
 
 @server.tool(
-    name="jct_report_artifact",
+    name="dct_report_artifact",
     description=(
         "Report an artifact produced during task execution. Call this for each "
         "meaningful output: code patches, documentation, analysis reports, etc. "
         "The artifact content or URI is recorded in the CWOM and trace store."
     ),
 )
-def jct_report_artifact(
+def dct_report_artifact(
     task_id: str,
     title: str,
     artifact_type: str,
@@ -598,7 +598,7 @@ def jct_report_artifact(
                 "NO_ACTIVE_CLAIM",
                 f"No run found for claim generation {token.generation} "
                 f"of task '{task_id}'.",
-                "Use jct_claim_task first.",
+                "Use dct_claim_task first.",
             )
 
         run_id = claim["run_id"]
@@ -689,14 +689,14 @@ def jct_report_artifact(
 
 
 @server.tool(
-    name="jct_complete_task",
+    name="dct_complete_task",
     description=(
         "Complete a claimed task. Provide a summary of what was done and whether "
         "it succeeded. This triggers the proof evaluation and review pipeline. "
         "After calling this, the task enters the prove/review flow automatically."
     ),
 )
-def jct_complete_task(
+def dct_complete_task(
     task_id: str,
     success: bool,
     summary: str,
@@ -894,13 +894,13 @@ def jct_complete_task(
 
 
 @server.tool(
-    name="jct_get_task",
+    name="dct_get_task",
     description=(
         "Get detailed information about a specific task, including its status, "
         "linked CWOM objects, and execution history."
     ),
 )
-def jct_get_task(task_id: str) -> str:
+def dct_get_task(task_id: str) -> str:
     """Get full details of a task."""
     db = _get_db()
     try:
@@ -920,13 +920,13 @@ def jct_get_task(task_id: str) -> str:
 
 
 @server.tool(
-    name="jct_get_run",
+    name="dct_get_run",
     description=(
         "Get detailed information about a CWOM Run, including its status, "
         "executor info, outputs, artifacts, and evidence pack."
     ),
 )
-def jct_get_run(run_id: str) -> str:
+def dct_get_run(run_id: str) -> str:
     """Get full details of a CWOM Run."""
     db = _get_db()
     try:
@@ -953,14 +953,14 @@ def jct_get_run(run_id: str) -> str:
 
 
 @server.tool(
-    name="jct_get_evidence",
+    name="dct_get_evidence",
     description=(
         "Get the evidence pack by run ID or evidence pack ID. "
         "Shows the verdict (pass/fail/partial), criteria evaluations, "
         "collected evidence, and any missing items."
     ),
 )
-def jct_get_evidence(run_id: str) -> str:
+def dct_get_evidence(run_id: str) -> str:
     """Get evidence pack by run_id or evidence_pack_id."""
     db = _get_db()
     try:
@@ -990,13 +990,13 @@ def jct_get_evidence(run_id: str) -> str:
 
 
 @server.tool(
-    name="jct_get_audit_trail",
+    name="dct_get_audit_trail",
     description=(
         "Get the audit trail for a task, issue, or run. Shows all state changes, "
         "who made them, and when. Useful for debugging or understanding history."
     ),
 )
-def jct_get_audit_trail(
+def dct_get_audit_trail(
     entity_kind: str,
     entity_id: str,
     limit: int = 50,
@@ -1024,14 +1024,14 @@ def jct_get_audit_trail(
 
 
 @server.tool(
-    name="jct_submit_review",
+    name="dct_submit_review",
     description=(
         "Submit a review decision for a completed task's evidence pack. "
         "Use 'approved' to accept, 'rejected' to reject, or 'needs_changes' "
         "to request modifications. This transitions the Issue and Run status."
     ),
 )
-def jct_submit_review(
+def dct_submit_review(
     evidence_pack_id: str,
     decision: str,
     reason: str,
@@ -1039,7 +1039,7 @@ def jct_submit_review(
 ) -> str:
     """Submit a review decision for an evidence pack.
 
-    The reviewer identity is this server's JCT_ACTOR_ID, not a parameter:
+    The reviewer identity is this server's DCT_ACTOR_ID, not a parameter:
     `reviewer_name` is a display label only. A reviewer who executed the run
     is refused (no self-review).
     """
@@ -1116,13 +1116,13 @@ def jct_submit_review(
 
 
 @server.tool(
-    name="jct_list_pending_reviews",
+    name="dct_list_pending_reviews",
     description=(
         "List tasks that are under review and awaiting a decision. "
         "Use this to find work that needs review approval."
     ),
 )
-def jct_list_pending_reviews(limit: int = 10) -> str:
+def dct_list_pending_reviews(limit: int = 10) -> str:
     """List evidence packs awaiting review."""
     db = _get_db()
     try:
@@ -1172,14 +1172,14 @@ def jct_list_pending_reviews(limit: int = 10) -> str:
 
 
 @server.tool(
-    name="jct_enqueue_task",
+    name="dct_enqueue_task",
     description=(
-        "Submit a new task to the JCT queue. The task goes through policy "
+        "Submit a new task to the DCT queue. The task goes through policy "
         "validation and, if accepted, is persisted with status 'queued'. "
         "Optionally creates CWOM objects (Issue, ContextPacket) automatically."
     ),
 )
-def jct_enqueue_task(
+def dct_enqueue_task(
     objective: str,
     operation: Optional[str] = None,
     type: Optional[str] = None,
@@ -1254,7 +1254,7 @@ def jct_enqueue_task(
             "requested_by": {
                 "kind": "agent",
                 "id": _actor_id() or "unidentified-mcp-client",
-                "label": "JCT MCP client",
+                "label": "DCT MCP client",
             },
             "objective": objective,
             "operation": actual_operation,
@@ -1305,7 +1305,7 @@ def jct_enqueue_task(
             after=db_task.to_dict(),
             actor_kind="agent",
             actor_id=_actor_id() or "unidentified-mcp-client",
-            note="Task created via MCP jct_enqueue_task",
+            note="Task created via MCP dct_enqueue_task",
             trace_id=trace_id,
         )
 
@@ -1351,7 +1351,7 @@ def jct_enqueue_task(
 
 
 def main():
-    """Run the JCT MCP server (stdio transport)."""
+    """Run the DCT MCP server (stdio transport)."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -1362,6 +1362,12 @@ def main():
 
     reset_settings()
     server.run(transport="stdio")
+
+
+def deprecated_main():
+    """Entry point of the old ``jct-mcp`` command."""
+    print("jct-mcp is deprecated; use dct-mcp.", file=sys.stderr)
+    main()
 
 
 if __name__ == "__main__":

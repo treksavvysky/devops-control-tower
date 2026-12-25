@@ -1,5 +1,5 @@
 """
-JCT Prover - evaluates Run outputs and creates Evidence Packs.
+DCT Prover - evaluates Run outputs and creates Evidence Packs.
 
 Step 4: Prove → Evidence Pack
 

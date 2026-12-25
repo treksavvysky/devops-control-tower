@@ -2,10 +2,61 @@
 Configuration management for DevOps Control Tower.
 """
 
-from typing import Optional
+import logging
+import os
+from typing import Any, Dict, Optional, Tuple, Type
 
+from dotenv import dotenv_values
 from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+
+logger = logging.getLogger(__name__)
+
+# Settings that existed as JCT_* before the rename (DEVOPS-CON-5). New settings
+# don't belong here: they have no old name to honour.
+RENAMED_FROM_JCT = (
+    "ALLOWED_REPO_PREFIXES",
+    "TRACE_ROOT",
+    "API_KEY",
+    "API_BASE_URL",
+    "REVIEW_AUTO_APPROVE",
+    "REVIEW_AUTO_APPROVE_VERDICTS",
+    "ACTOR_ID",
+    "AUTHORIZED_EXPERIMENTS",
+    "LEASE_GRACE_SECONDS",
+)
+
+
+class DeprecatedJctSource(PydanticBaseSettingsSource):
+    """Honours the old ``JCT_*`` names where ``DCT_*`` isn't set.
+
+    It is the lowest-priority source, so ``DCT_*`` wins wherever it is set: in
+    the environment or in ``.env``.
+    """
+
+    def get_field_value(
+        self, field: FieldInfo, field_name: str
+    ) -> Tuple[Any, str, bool]:
+        return None, field_name, False  # unused: __call__ is overridden
+
+    def __call__(self) -> Dict[str, Any]:
+        env_file = self.config.get("env_file")
+        old: Dict[str, Any] = dict(dotenv_values(env_file)) if env_file else {}
+        old.update(os.environ)
+
+        found: Dict[str, Any] = {}
+        for name in RENAMED_FROM_JCT:
+            new_key, old_key = f"DCT_{name}", f"JCT_{name}"
+            if old.get(old_key) is None or new_key in self.current_state:
+                continue
+            found[new_key] = old[old_key]
+            logger.warning("%s is deprecated; set %s instead.", old_key, new_key)
+        return found
 
 
 class Settings(BaseSettings):
@@ -81,9 +132,9 @@ class Settings(BaseSettings):
     )
 
     # Policy Configuration
-    jct_allowed_repo_prefixes: str = Field(
+    dct_allowed_repo_prefixes: str = Field(
         default="",
-        validation_alias="JCT_ALLOWED_REPO_PREFIXES",
+        validation_alias="DCT_ALLOWED_REPO_PREFIXES",
         description=(
             "Comma-separated list of allowed repository namespace prefixes "
             "(e.g., 'myorg/,anotherorg/'). Empty string = deny all."
@@ -91,9 +142,9 @@ class Settings(BaseSettings):
     )
 
     # Worker Configuration
-    jct_trace_root: str = Field(
-        default="file:///var/lib/jct/runs",
-        validation_alias="JCT_TRACE_ROOT",
+    dct_trace_root: str = Field(
+        default="file:///var/lib/dct/runs",
+        validation_alias="DCT_TRACE_ROOT",
         description="URI for trace storage root. Supports file:// (v0) and s3:// (v2).",
     )
     worker_poll_interval: int = Field(
@@ -108,57 +159,74 @@ class Settings(BaseSettings):
     )
 
     # ChatGPT Actions Integration
-    jct_api_key: Optional[str] = Field(
+    dct_api_key: Optional[str] = Field(
         default=None,
-        validation_alias="JCT_API_KEY",
+        validation_alias="DCT_API_KEY",
         description=(
             "Static API key for external integrations (ChatGPT Actions). "
             "If unset, auth is disabled."
         ),
     )
-    jct_api_base_url: str = Field(
+    dct_api_base_url: str = Field(
         default="http://localhost:8000",
-        validation_alias="JCT_API_BASE_URL",
+        validation_alias="DCT_API_BASE_URL",
         description="Public base URL for OpenAPI spec (used by ChatGPT Actions).",
     )
 
     # Review Configuration (Step 5: Review → Merge Gate)
-    jct_review_auto_approve: bool = Field(
+    dct_review_auto_approve: bool = Field(
         default=False,
-        validation_alias="JCT_REVIEW_AUTO_APPROVE",
+        validation_alias="DCT_REVIEW_AUTO_APPROVE",
         description="Enable auto-approval of passing evidence packs.",
     )
-    jct_review_auto_approve_verdicts: str = Field(
+    dct_review_auto_approve_verdicts: str = Field(
         default="pass",
-        validation_alias="JCT_REVIEW_AUTO_APPROVE_VERDICTS",
+        validation_alias="DCT_REVIEW_AUTO_APPROVE_VERDICTS",
         description="Comma-separated verdicts that qualify for auto-approval.",
     )
 
     # Execution record (DEVOPS-CON-3)
-    jct_actor_id: Optional[str] = Field(
+    dct_actor_id: Optional[str] = Field(
         default=None,
-        validation_alias="JCT_ACTOR_ID",
+        validation_alias="DCT_ACTOR_ID",
         description=(
             "Identity of the agent this MCP server acts for (e.g. Claude@codejourney). "
             "Required to claim tasks; recorded on runs, artifacts, audit rows "
             "and reviews."
         ),
     )
-    jct_authorized_experiments: str = Field(
+    dct_authorized_experiments: str = Field(
         default="",
-        validation_alias="JCT_AUTHORIZED_EXPERIMENTS",
+        validation_alias="DCT_AUTHORIZED_EXPERIMENTS",
         description=(
             "Comma-separated experiment IDs (e.g. DEVOPS-CON-7) that intake accepts "
             "as metadata.experiment. Empty = no experimental tasks admitted. Runs of "
             "experimental tasks are never production-eligible (DEVOPS-CON-11)."
         ),
     )
-    jct_lease_grace_seconds: int = Field(
+    dct_lease_grace_seconds: int = Field(
         default=300,
         ge=0,
-        validation_alias="JCT_LEASE_GRACE_SECONDS",
+        validation_alias="DCT_LEASE_GRACE_SECONDS",
         description="Seconds added to a task's time budget to form its claim lease.",
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: Type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> Tuple[PydanticBaseSettingsSource, ...]:
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+            DeprecatedJctSource(settings_cls),
+        )
 
     model_config = SettingsConfigDict(
         env_file=".env",

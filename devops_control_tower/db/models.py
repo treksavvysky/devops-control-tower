@@ -54,7 +54,7 @@ class GUID(TypeDecorator):
 
 
 class TaskModel(Base):
-    """SQLAlchemy model for JCT V1 Task Spec.
+    """SQLAlchemy model for DCT V1 Task Spec.
 
     This model matches the schema defined in migration b2f6a732d137.
     """
@@ -147,7 +147,7 @@ class TaskModel(Base):
     )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert model to dictionary matching JCT V1 Task Spec."""
+        """Convert model to dictionary matching DCT V1 Task Spec."""
         return {
             "task_id": str(self.id),
             "version": self.version,
@@ -415,7 +415,7 @@ class AgentModel(Base):
         }
 
 
-# Note: The canonical TaskModel for JCT V1 Task Spec is defined above as TaskModel
+# Note: The canonical TaskModel for DCT V1 Task Spec is defined above as TaskModel
 # with __tablename__ = "tasks_v1".
 # The duplicate definition that was here has been removed.
 

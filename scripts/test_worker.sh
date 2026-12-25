@@ -29,8 +29,8 @@ NC='\033[0m' # No Color
 # Unique suffix to avoid idempotency collisions across runs
 RUN_ID=$(date +%s)
 
-# Trace root (should match JCT_TRACE_ROOT or default)
-TRACE_ROOT="${JCT_TRACE_ROOT:-file:///var/lib/jct/runs}"
+# Trace root (should match DCT_TRACE_ROOT or default)
+TRACE_ROOT="${DCT_TRACE_ROOT:-file:///var/lib/dct/runs}"
 # Extract path from file:// URI
 TRACE_PATH="${TRACE_ROOT#file://}"
 
@@ -65,9 +65,9 @@ check_prereqs() {
         mkdir -p "$TRACE_PATH" 2>/dev/null || {
             echo -e "${YELLOW}WARN${NC} - Cannot create $TRACE_PATH (may need sudo)"
             echo "  Creating in /tmp instead..."
-            export JCT_TRACE_ROOT="file:///tmp/jct-test-runs"
-            TRACE_ROOT="$JCT_TRACE_ROOT"
-            TRACE_PATH="/tmp/jct-test-runs"
+            export DCT_TRACE_ROOT="file:///tmp/dct-test-runs"
+            TRACE_ROOT="$DCT_TRACE_ROOT"
+            TRACE_PATH="/tmp/dct-test-runs"
             mkdir -p "$TRACE_PATH"
         }
     fi
@@ -165,7 +165,7 @@ echo "=== Test 3: Run Worker (Single Cycle) ==="
 echo "Starting worker..."
 
 # Set trace root for this test
-export JCT_TRACE_ROOT="$TRACE_ROOT"
+export DCT_TRACE_ROOT="$TRACE_ROOT"
 
 # Run worker with timeout (5 seconds should be enough for stub)
 timeout 10s python3 -m devops_control_tower.worker --poll-interval 1 &

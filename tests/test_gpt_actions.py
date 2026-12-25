@@ -7,21 +7,21 @@ class TestApiKeyAuth:
     """Test optional API key authentication."""
 
     def test_no_auth_when_key_not_configured(self, client):
-        """When JCT_API_KEY is not set, endpoints are accessible without auth."""
+        """When DCT_API_KEY is not set, endpoints are accessible without auth."""
         response = client.get("/tasks")
         assert response.status_code == 200
 
     def test_auth_required_when_key_configured(self, client):
-        """When JCT_API_KEY is set, requests without auth get 401."""
+        """When DCT_API_KEY is set, requests without auth get 401."""
         with patch("devops_control_tower.auth.get_settings") as mock_settings:
-            mock_settings.return_value.jct_api_key = "test-secret-key"
+            mock_settings.return_value.dct_api_key = "test-secret-key"
             response = client.get("/tasks")
             assert response.status_code == 401
 
     def test_auth_succeeds_with_correct_key(self, client):
         """Correct bearer token passes authentication."""
         with patch("devops_control_tower.auth.get_settings") as mock_settings:
-            mock_settings.return_value.jct_api_key = "test-secret-key"
+            mock_settings.return_value.dct_api_key = "test-secret-key"
             response = client.get(
                 "/tasks",
                 headers={"Authorization": "Bearer test-secret-key"},
@@ -31,7 +31,7 @@ class TestApiKeyAuth:
     def test_auth_fails_with_wrong_key(self, client):
         """Wrong bearer token gets 401."""
         with patch("devops_control_tower.auth.get_settings") as mock_settings:
-            mock_settings.return_value.jct_api_key = "test-secret-key"
+            mock_settings.return_value.dct_api_key = "test-secret-key"
             response = client.get(
                 "/tasks",
                 headers={"Authorization": "Bearer wrong-key"},
@@ -41,21 +41,21 @@ class TestApiKeyAuth:
     def test_health_endpoint_never_requires_auth(self, client):
         """Health checks bypass auth regardless of config."""
         with patch("devops_control_tower.auth.get_settings") as mock_settings:
-            mock_settings.return_value.jct_api_key = "test-secret-key"
+            mock_settings.return_value.dct_api_key = "test-secret-key"
             response = client.get("/health")
             assert response.status_code == 200
 
     def test_enqueue_requires_auth_when_configured(self, client, valid_task_payload):
         """POST /tasks/enqueue returns 401 when key is set but not provided."""
         with patch("devops_control_tower.auth.get_settings") as mock_settings:
-            mock_settings.return_value.jct_api_key = "test-secret-key"
+            mock_settings.return_value.dct_api_key = "test-secret-key"
             response = client.post("/tasks/enqueue", json=valid_task_payload)
             assert response.status_code == 401
 
     def test_enqueue_succeeds_with_correct_key(self, client, valid_task_payload):
         """POST /tasks/enqueue works with correct bearer token."""
         with patch("devops_control_tower.auth.get_settings") as mock_settings:
-            mock_settings.return_value.jct_api_key = "test-secret-key"
+            mock_settings.return_value.dct_api_key = "test-secret-key"
             response = client.post(
                 "/tasks/enqueue",
                 json=valid_task_payload,
@@ -66,7 +66,7 @@ class TestApiKeyAuth:
     def test_get_task_requires_auth_when_configured(self, client):
         """GET /tasks/{id} returns 401 when key is set but not provided."""
         with patch("devops_control_tower.auth.get_settings") as mock_settings:
-            mock_settings.return_value.jct_api_key = "test-secret-key"
+            mock_settings.return_value.dct_api_key = "test-secret-key"
             response = client.get("/tasks/nonexistent-id")
             assert response.status_code == 401
 
@@ -167,11 +167,11 @@ class TestGptOpenApiSpec:
         assert "/openapi-gpt.json" not in spec.get("paths", {})
 
     def test_spec_server_url_configurable(self, client):
-        """Server URL in spec reflects JCT_API_BASE_URL setting."""
+        """Server URL in spec reflects DCT_API_BASE_URL setting."""
         with patch("devops_control_tower.gpt_openapi.get_settings") as mock_settings:
-            mock_settings.return_value.jct_api_base_url = "https://api.example.com"
+            mock_settings.return_value.dct_api_base_url = "https://api.example.com"
             # Need to also mock the version
-            mock_settings.return_value.jct_api_key = None
+            mock_settings.return_value.dct_api_key = None
             response = client.get("/openapi-gpt.json")
             spec = response.json()
             assert spec["servers"][0]["url"] == "https://api.example.com"

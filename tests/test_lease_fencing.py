@@ -3,7 +3,7 @@ Real-path regression tests for lease expiry, held tasks and fencing
 (DEVOPS-CON-10, DEVOPS-CON-11; George's decisions of 2026-11-25).
 
 Unlike the unit tests in test_mcp_server.py, these use the production claim
-paths unchanged: MCP ``jct_claim_task`` (raw-SQL UPDATE) and
+paths unchanged: MCP ``dct_claim_task`` (raw-SQL UPDATE) and
 ``WorkerLoop._claim_task``, each with real per-call sessions against a
 file-backed SQLite database and, when ``DCT_TEST_POSTGRES_URL`` is set,
 PostgreSQL. Lease expiry is simulated by advancing the *reaper's clock*, never
@@ -64,13 +64,13 @@ def backend(request, tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_module, "_get_db", _get_db)
     monkeypatch.setattr(loop_module, "SessionLocal", lambda: state["SM"]())
     s = cfg_mod.settings
-    monkeypatch.setattr(s, "jct_actor_id", "exec-A@test")
-    monkeypatch.setattr(s, "jct_trace_root", f"file://{tmp_path}/traces")
-    monkeypatch.setattr(s, "jct_lease_grace_seconds", 0)
-    monkeypatch.setattr(s, "jct_allowed_repo_prefixes", "testorg/")
-    monkeypatch.setattr(s, "jct_authorized_experiments", "EXP-TEST")
-    monkeypatch.setattr(s, "jct_review_auto_approve", True)
-    monkeypatch.setattr(s, "jct_review_auto_approve_verdicts", "pass")
+    monkeypatch.setattr(s, "dct_actor_id", "exec-A@test")
+    monkeypatch.setattr(s, "dct_trace_root", f"file://{tmp_path}/traces")
+    monkeypatch.setattr(s, "dct_lease_grace_seconds", 0)
+    monkeypatch.setattr(s, "dct_allowed_repo_prefixes", "testorg/")
+    monkeypatch.setattr(s, "dct_authorized_experiments", "EXP-TEST")
+    monkeypatch.setattr(s, "dct_review_auto_approve", True)
+    monkeypatch.setattr(s, "dct_review_auto_approve_verdicts", "pass")
     mcp_module._active_claims.clear()
     state["name"] = request.param
 
@@ -117,7 +117,7 @@ def clock(monkeypatch):
 def _enqueue(budget=30, metadata=None, objective="lease test"):
     kw = {"metadata": metadata} if metadata is not None else {}
     r = json.loads(
-        mcp_module.jct_enqueue_task(
+        mcp_module.dct_enqueue_task(
             objective=objective,
             operation="analysis",
             target_repo="testorg/repo",
@@ -131,16 +131,16 @@ def _enqueue(budget=30, metadata=None, objective="lease test"):
 
 
 def _as(actor, fn, *a, **kw):
-    old = cfg_mod.settings.jct_actor_id
-    cfg_mod.settings.jct_actor_id = actor
+    old = cfg_mod.settings.dct_actor_id
+    cfg_mod.settings.dct_actor_id = actor
     try:
         return json.loads(fn(*a, **kw))
     finally:
-        cfg_mod.settings.jct_actor_id = old
+        cfg_mod.settings.dct_actor_id = old
 
 
 def _mcp_claim(task_id, actor="exec-A@test"):
-    return _as(actor, mcp_module.jct_claim_task, task_id)
+    return _as(actor, mcp_module.dct_claim_task, task_id)
 
 
 def _worker_claim(state):
@@ -196,7 +196,7 @@ def test_expired_lease_is_held_through_real_paths(backend, clock, path):
         assert _worker_claim(backend)[0] == task_id
     clock(31)
     if path == "mcp":
-        listed = json.loads(mcp_module.jct_list_tasks())  # tool path runs the reaper
+        listed = json.loads(mcp_module.dct_list_tasks())  # tool path runs the reaper
         assert task_id not in [t["task_id"] for t in listed["tasks"]]
     else:
         worker = loop_module.WorkerLoop(executor_type="stub")
@@ -220,7 +220,7 @@ def test_concurrent_mcp_claims_single_winner(backend):
     def go():
         barrier.wait()
         try:
-            results.append(json.loads(mcp_module.jct_claim_task(task_id)))
+            results.append(json.loads(mcp_module.dct_claim_task(task_id)))
         except Exception as exc:  # pragma: no cover - surfaced below
             errors.append(repr(exc))
 
@@ -316,7 +316,7 @@ def test_stale_holder_writes_refused_after_hold(backend, clock):
     task_id = _enqueue(budget=30)
     claim = _mcp_claim(task_id)
     ok = json.loads(
-        mcp_module.jct_report_artifact(
+        mcp_module.dct_report_artifact(
             task_id=task_id,
             title="early",
             artifact_type="doc",
@@ -326,9 +326,9 @@ def test_stale_holder_writes_refused_after_hold(backend, clock):
     )
     assert ok["success"]
     clock(31)
-    json.loads(mcp_module.jct_list_tasks())  # hold
+    json.loads(mcp_module.dct_list_tasks())  # hold
     late_art = json.loads(
-        mcp_module.jct_report_artifact(
+        mcp_module.dct_report_artifact(
             task_id=task_id,
             title="late",
             artifact_type="doc",
@@ -337,7 +337,7 @@ def test_stale_holder_writes_refused_after_hold(backend, clock):
         )
     )
     late_done = json.loads(
-        mcp_module.jct_complete_task(
+        mcp_module.dct_complete_task(
             task_id=task_id,
             success=True,
             summary="late",
@@ -372,7 +372,7 @@ def test_unconfirmed_termination_never_requeues(backend, clock):
     clock(31)
     for _ in range(3):
         clock(600)
-        json.loads(mcp_module.jct_list_tasks())
+        json.loads(mcp_module.dct_list_tasks())
         db = backend["SM"]()
         process_expired_leases(db)
         db.close()
@@ -411,7 +411,7 @@ def test_operator_resolution_rules(backend, clock):
     task_id = _enqueue(budget=30)
     assert _mcp_claim(task_id)["success"]
     clock(31)
-    json.loads(mcp_module.jct_list_tasks())
+    json.loads(mcp_module.dct_list_tasks())
     db = backend["SM"]()
     try:
         with pytest.raises(HeldTaskError, match="confirmed termination"):
@@ -452,7 +452,7 @@ def test_operator_fail_resolution_and_cli(backend, clock, monkeypatch, capsys):
     task_id = _enqueue(budget=30)
     assert _mcp_claim(task_id)["success"]
     clock(31)
-    json.loads(mcp_module.jct_list_tasks())
+    json.loads(mcp_module.dct_list_tasks())
     monkeypatch.setattr(db_base, "get_session_local", lambda: backend["SM"])
     assert held_cli.main(["list"]) == 0
     assert task_id in capsys.readouterr().out
@@ -511,12 +511,12 @@ def test_restart_recovery(backend, clock):
     # After a restart the in-memory claim is gone: without its token the holder
     # is refused (fail closed); with the claim_generation it received, it completes
     no_token = json.loads(
-        mcp_module.jct_complete_task(task_id=a, success=True, summary="ok")
+        mcp_module.dct_complete_task(task_id=a, success=True, summary="ok")
     )
     assert no_token["success"] is False
     assert no_token["error"]["code"] == "CLAIM_TOKEN_REQUIRED"
     done = json.loads(
-        mcp_module.jct_complete_task(
+        mcp_module.dct_complete_task(
             task_id=a,
             success=True,
             summary="ok",
@@ -528,14 +528,14 @@ def test_restart_recovery(backend, clock):
 
     backend["restart"]()  # holds survive another restart; nothing requeued
     clock(3600)
-    json.loads(mcp_module.jct_list_tasks())
+    json.loads(mcp_module.dct_list_tasks())
     assert _task(backend, b).status == "held"
 
 
 # --------------------------------------------------------------- experimental runs
 def test_unauthorized_experiment_refused_at_intake(backend):
     r = json.loads(
-        mcp_module.jct_enqueue_task(
+        mcp_module.dct_enqueue_task(
             objective="unauthorized experiment probe",
             operation="analysis",
             target_repo="testorg/repo",
@@ -552,7 +552,7 @@ def _run_to_evidence(backend, metadata=None):
     claim = _mcp_claim(task_id)
     assert claim["success"]
     json.loads(
-        mcp_module.jct_report_artifact(
+        mcp_module.dct_report_artifact(
             task_id=task_id,
             title="report",
             artifact_type="report",
@@ -561,7 +561,7 @@ def _run_to_evidence(backend, metadata=None):
         )
     )
     done = json.loads(
-        mcp_module.jct_complete_task(
+        mcp_module.dct_complete_task(
             task_id=task_id,
             success=True,
             summary="ok",
@@ -582,7 +582,7 @@ def test_experimental_run_never_production_eligible(backend):
     assert done.get("review", {}).get("status") != "auto_approved"
     ep_id = done["evidence_pack"]["id"]
     approved = _as(
-        "reviewer@test", mcp_module.jct_submit_review, ep_id, "approved", "fine"
+        "reviewer@test", mcp_module.dct_submit_review, ep_id, "approved", "fine"
     )
     assert approved["success"], approved
     db = backend["SM"]()
@@ -600,24 +600,24 @@ def test_experimental_run_never_production_eligible(backend):
         assert any("experimental" in r for r in elig["reasons"])
     finally:
         db.close()
-    read = _as("reviewer@test", mcp_module.jct_get_evidence, ep_id)
+    read = _as("reviewer@test", mcp_module.dct_get_evidence, ep_id)
     assert read["production_eligibility"]["eligible"] is False
 
 
 def test_production_run_eligible_only_with_independent_approval(backend, monkeypatch):
     from devops_control_tower.cwom.routes import get_evidence_pack
 
-    monkeypatch.setattr(cfg_mod.settings, "jct_review_auto_approve", False)
+    monkeypatch.setattr(cfg_mod.settings, "dct_review_auto_approve", False)
     _, run_id, done = _run_to_evidence(backend)
     ep_id = done["evidence_pack"]["id"]
-    before = _as("reviewer@test", mcp_module.jct_get_evidence, ep_id)
+    before = _as("reviewer@test", mcp_module.dct_get_evidence, ep_id)
     assert before["production_eligibility"]["eligible"] is False  # not reviewed yet
     self_review = _as(
-        "exec-A@test", mcp_module.jct_submit_review, ep_id, "approved", "me"
+        "exec-A@test", mcp_module.dct_submit_review, ep_id, "approved", "me"
     )
     assert self_review["success"] is False
     ok = _as(
-        "reviewer@test", mcp_module.jct_submit_review, ep_id, "approved", "checked"
+        "reviewer@test", mcp_module.dct_submit_review, ep_id, "approved", "checked"
     )
     assert ok["success"], ok
     import asyncio
@@ -742,7 +742,7 @@ def test_b2_rest_patch_cannot_change_lifecycle_of_held_task(backend, clock, targ
     task_id = _enqueue(budget=30)
     assert _mcp_claim(task_id)["success"]
     clock(31)
-    json.loads(mcp_module.jct_list_tasks())
+    json.loads(mcp_module.dct_list_tasks())
     assert _task(backend, task_id).status == "held"
     previous = app.dependency_overrides.get(get_db)
 
@@ -818,7 +818,7 @@ def test_b3_expired_holder_refused_even_if_reaper_fails(backend, monkeypatch, re
         boom if reaper == "fails" else (lambda *a, **k: {}),
     )
     art = json.loads(
-        mcp_module.jct_report_artifact(
+        mcp_module.dct_report_artifact(
             task_id=task_id,
             title="late",
             artifact_type="doc",
@@ -827,7 +827,7 @@ def test_b3_expired_holder_refused_even_if_reaper_fails(backend, monkeypatch, re
         )
     )
     done = json.loads(
-        mcp_module.jct_complete_task(
+        mcp_module.dct_complete_task(
             task_id=task_id,
             success=True,
             summary="expired",
@@ -897,7 +897,7 @@ def test_n1_stale_generation_of_same_actor_refused(backend):
     mcp_module._active_claims.clear()
     assert _mcp_claim(task_id)["success"]  # generation + 1
     stale = json.loads(
-        mcp_module.jct_complete_task(
+        mcp_module.dct_complete_task(
             task_id=task_id,
             success=True,
             summary="stale",
@@ -906,7 +906,7 @@ def test_n1_stale_generation_of_same_actor_refused(backend):
     )
     assert stale["success"] is False and stale["error"]["code"] == "CLAIM_LOST"
     art = json.loads(
-        mcp_module.jct_report_artifact(
+        mcp_module.dct_report_artifact(
             task_id=task_id,
             title="stale",
             artifact_type="doc",

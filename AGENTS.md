@@ -1,8 +1,8 @@
-# DevOps Control Tower (JCT) — System Overview for AI Agents
+# DevOps Control Tower (DCT) — System Overview for AI Agents
 
 ## Purpose
 
-The Jules Control Tower (JCT) is the orchestration backbone for an AI-assisted development environment.
+The DevOps Control Tower (DCT) is the orchestration backbone for an AI-assisted development environment.
 Its job is to manage, execute, and record the flow of tasks through the system, eventually scaling to 60+ tasks per day across multiple agents and repos.
 
 **Current Focus (v0 Spine):**
@@ -24,7 +24,7 @@ Once the spine is proven, the rest of the tower (agents, workflows, observabilit
 | Task-CWOM Integration | ✅ Complete | Bidirectional mapping |
 | Worker Loop | ✅ Complete | Sprint-0 implementation complete |
 | AuditLog | ✅ Complete | Forensics & event sourcing for all CWOM operations |
-| JCT MCP Server | ✅ Complete | 12 tools for Claude Code integration |
+| DCT MCP Server | ✅ Complete | 12 tools for Claude Code integration |
 | CI Verification | ✅ Complete | Fresh DB migrations verified in GitHub Actions |
 | Integration Tests | ✅ Complete | 55 integration tests for full CRUD & causality |
 
@@ -54,7 +54,7 @@ Once the spine is proven, the rest of the tower (agents, workflows, observabilit
 **Core Models (`db/models.py`):**
 | Model | Table | Purpose |
 |-------|-------|---------|
-| `TaskModel` | `tasks` | JCT V1 Task records |
+| `TaskModel` | `tasks` | DCT V1 Task records |
 | `EventModel` | `events` | Event queue |
 | `WorkflowModel` | `workflows` | Workflow definitions |
 | `AgentModel` | `agents` | Agent registry |
@@ -85,7 +85,7 @@ Plus 6 join tables for many-to-many relationships.
 - Picks next queued task
 - Executes handler via StubExecutor
 - Writes trace folder: `manifest.json`, `events.jsonl`, `trace.log`, `artifacts/output.md`, `evidence/<evidence_pack_id>/verdict.json`
-- Location: configured `JCT_TRACE_ROOT` base path (default `file:///var/lib/jct/runs/{run_id}/`)
+- Location: configured `DCT_TRACE_ROOT` base path (default `file:///var/lib/dct/runs/{run_id}/`)
 - Propagates `trace_id` for end-to-end causality
 
 ### 5. Database
@@ -141,7 +141,7 @@ Do not work on these until the spine is validated.
 
 ## Architectural Intent
 
-JCT functions as the brainstem of the automated development ecosystem.
+DCT functions as the brainstem of the automated development ecosystem.
 Once the spine works, it grows into:
 - A multi-agent orchestrator
 - A workflow engine
