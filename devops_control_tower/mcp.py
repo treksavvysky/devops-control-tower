@@ -20,10 +20,11 @@ import logging
 import sys
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import BeforeValidator
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,12 @@ def _error(code: str, message: str, suggestion: str = "") -> str:
 
 EXECUTOR_TYPE = "mcp_agent"
 EXECUTOR_VERSION = "0.2.0"
+
+
+# Free text that may itself be JSON. For any parameter not typed plain ``str``
+# (such as Optional[str]), FastMCP parses JSON text into an object, which then
+# fails validation. This type reaches the tool unchanged; null means "".
+RawText = Annotated[str, BeforeValidator(lambda v: "" if v is None else v)]
 
 
 def _actor_id() -> Optional[str]:
@@ -553,7 +560,7 @@ def dct_report_artifact(
     task_id: str,
     title: str,
     artifact_type: str,
-    content: Optional[str] = None,
+    content: RawText = "",
     uri: Optional[str] = None,
     media_type: str = "text/plain",
     claim_generation: Optional[int] = None,
@@ -626,7 +633,7 @@ def dct_report_artifact(
         # Digest the exact bytes recorded (G5); URI-only artifacts stay undigested
         digest = None
         size_bytes = None
-        if content is not None:
+        if content:
             content_bytes = content.encode("utf-8")
             digest = "sha256:" + hashlib.sha256(content_bytes).hexdigest()
             size_bytes = len(content_bytes)
@@ -719,8 +726,8 @@ def dct_complete_task(
     task_id: str,
     success: bool,
     summary: str,
-    outputs: Optional[str] = None,
-    error_message: Optional[str] = None,
+    outputs: RawText = "",
+    error_message: RawText = "",
     claim_generation: Optional[int] = None,
 ) -> str:
     """Complete a claimed task and trigger prove/review.
