@@ -99,10 +99,11 @@ os.execvp(argv[0], argv)
 # First process inside the sandbox: check the isolation, run the command, then
 # send back the requested files.
 _INIT = r"""
-import json, os, shutil, socket, subprocess, sys, tarfile, threading
+import json, os, shutil, socket, subprocess, sys, tarfile, tempfile, threading
 fd, out = int(sys.argv[1]), int(sys.argv[2])
 sizes = json.loads(sys.argv[3])
-collect, ports, argv = json.loads(sys.argv[4]), json.loads(sys.argv[5]), sys.argv[6:]
+collect, ports = json.loads(sys.argv[4]), json.loads(sys.argv[5])
+patch, argv = sys.argv[6], sys.argv[7:]
 os.set_inheritable(fd, False); os.set_inheritable(out, False)
 status = dict(l.split(":\t", 1) for l in open("/proc/self/status").read().splitlines()
               if ":\t" in l)
@@ -155,10 +156,34 @@ except OSError as exc:
     print(f"cannot start {argv[0]}: {exc}", file=sys.stderr)
     code = 127
 os.write(fd, (json.dumps({"exit_code": code}) + "\n").encode())
+def changes(path):
+    # /workspace against /src, in a repository the command has not seen.
+    # Untracked files that .gitignore names (caches) are left out.
+    home = tempfile.mkdtemp()
+    env = {"PATH": "/usr/bin:/bin", "HOME": home, "GIT_CONFIG_NOSYSTEM": "1"}
+    def git(tree, *args):
+        return subprocess.run(
+            ["git", "--git-dir", home + "/git", "--work-tree", tree, *args], cwd=tree,
+            env=env, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE
+        ).stdout
+    git("/src", "init", "-q")
+    git("/src", "add", "--force", "--all", ".")
+    before = git("/src", "write-tree").decode().strip()
+    git("/workspace", "add", "--all", ".")
+    with open(path, "wb") as f:
+        f.write(git("/workspace", "diff", "--cached", "--binary", "--no-ext-diff",
+                    "--no-textconv", before))
 with os.fdopen(out, "wb") as f, tarfile.open(fileobj=f, mode="w|") as tar:
     for name in collect:
         if os.path.isfile(name) and not os.path.islink(name):
             tar.add(name, recursive=False)
+    if patch:
+        made = tempfile.mkdtemp() + "/patch"
+        try:
+            changes(made)
+            tar.add(made, arcname=patch)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"no patch: {exc}", file=sys.stderr)
 """
 
 
@@ -212,12 +237,14 @@ def run(
     read_only: Sequence[Path] = (),
     env: Optional[Dict[str, str]] = None,
     services: Optional[Dict[int, Path]] = None,
+    patch: str = "",
 ) -> Result:
     """Run ``argv`` on a private copy of ``source``. No shell is involved.
 
     ``collect`` names files to bring back. ``read_only`` directories (such as a
     toolchain) appear at the same path inside. ``services`` maps a port on the
     container's own loopback to a unix socket on the host: the only way out.
+    ``patch`` names a file to return with everything the command changed.
     """
     _check_collect(collect)
     want = {
@@ -263,7 +290,7 @@ def run(
         bwrap += ["--remount-ro", "/", "--chdir", "/workspace", "--"]
         bwrap += ["/usr/bin/python3", "-I", "-c", _INIT]
         bwrap += [str(status_w), str(out_w), json.dumps(sizes)]
-        bwrap += [json.dumps(list(collect)), json.dumps(ports)]
+        bwrap += [json.dumps(list(collect)), json.dumps(ports), patch]
         bwrap += argv
 
         scope = ["systemd-run", "--user", "--scope", "-q", "--collect", "--unit", unit]
@@ -333,7 +360,8 @@ def run(
             collected = _unpack(bytes(files.data))
         except tarfile.TarError as exc:
             collect_error = f"unreadable output: {exc}"
-    missing = [p for p in collect if p not in collected]
+    wanted = [*collect, *([patch] if patch else [])]
+    missing = [p for p in wanted if p not in collected]
     if missing and not collect_error:
         collect_error = f"not produced: {', '.join(missing)}"
 

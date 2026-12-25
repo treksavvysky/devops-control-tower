@@ -27,7 +27,7 @@ import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from mcp import ClientSession
 from mcp.client.sse import sse_client
@@ -39,9 +39,10 @@ from broker import Broker  # noqa: E402
 
 @dataclass(frozen=True)
 class ClaudeCode:
-    """Claude Code, headless and read-only in intent: no editing tools.
+    """Claude Code, headless. It gets editing tools only for a code change.
 
-    What keeps it contained is the sandbox, not this list of tools.
+    What keeps it contained is the sandbox, not this list of tools. A code
+    change comes back as a patch for a person to review; nothing applies it.
     """
 
     binary: Path
@@ -51,13 +52,15 @@ class ClaudeCode:
 
     PORT = 8080
     TOOLS = "Read,Grep,Glob,Bash"
+    PATCH = "changes.patch"
 
-    def argv(self, prompt: str) -> List[str]:
+    def argv(self, prompt: str, edit: bool = False) -> List[str]:
+        tools = self.TOOLS + (",Edit,Write" if edit else "")
         # fmt: off
         return [
             str(self.binary), "-p", prompt, "--output-format", "json",
-            "--model", self.model, "--tools", self.TOOLS,
-            "--allowedTools", self.TOOLS, "--strict-mcp-config",
+            "--model", self.model, "--tools", tools,
+            "--allowedTools", tools, "--strict-mcp-config",
             "--setting-sources", "", "--no-session-persistence",
         ]
         # fmt: on
@@ -70,7 +73,14 @@ class ClaudeCode:
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         }
 
-    def run(self, prompt: str, source: Path, wall_clock_s: int) -> sandbox.Result:
+    def run(
+        self,
+        prompt: str,
+        source: Path,
+        wall_clock_s: int,
+        read_only: Sequence[Path] = (),
+        edit: bool = False,
+    ) -> sandbox.Result:
         envelope = sandbox.Envelope(
             wall_clock_s=wall_clock_s, memory_mb=4096, tmp_mb=256, pids=256, cpus=2
         )
@@ -78,15 +88,18 @@ class ClaudeCode:
             path = Path(tmp, "model.sock")
             with Broker(path, self.token, self.max_calls) as broker:
                 result = sandbox.run(
-                    self.argv(prompt),
+                    self.argv(prompt, edit),
                     source,
                     envelope,
-                    read_only=[self.binary],
+                    read_only=[self.binary, *read_only],
                     env=self.env(),
                     services={self.PORT: path},
+                    patch=self.PATCH if edit else "",
                 )
         result.enforced["broker"] = {"calls": broker.calls, "refused": broker.refused}
         self._read_reply(result)
+        if edit and result.files.get(self.PATCH) == b"" and not result.collect_error:
+            result.collect_error = "the agent changed nothing"
         return result
 
     @staticmethod
@@ -189,7 +202,12 @@ async def run_task(
                 try:
                     if agent and "prompt" in launch:
                         result = await asyncio.to_thread(
-                            agent.run, launch["prompt"], Path(tmp), wall_clock_s
+                            agent.run,
+                            launch["prompt"],
+                            Path(tmp),
+                            wall_clock_s,
+                            read_only,
+                            task["operation"] == "code_change",
                         )
                     else:
                         result = await asyncio.to_thread(
@@ -237,7 +255,8 @@ async def report(
     if result.log:
         artifacts.append(("output.log", "log", result.log))
     for name, body in result.files.items():
-        artifacts.append((name, "report", body.decode("utf-8", "replace")))
+        kind = "code_patch" if name == ClaudeCode.PATCH else "report"
+        artifacts.append((name, kind, body.decode("utf-8", "replace")))
     for title, kind, content in artifacts:
         await call(
             session,
