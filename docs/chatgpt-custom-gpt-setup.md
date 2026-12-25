@@ -12,9 +12,9 @@ This guide walks through creating a ChatGPT custom GPT that can submit and track
 Set these environment variables on your DCT deployment:
 
 ```bash
-# A secret key ChatGPT will use to authenticate. Generate one with:
+# The key ChatGPT will use, under its own identity. Generate one with:
 #   python3 -c "import secrets; print(secrets.token_urlsafe(32))"
-DCT_API_KEY=your-generated-secret-key
+DCT_AGENT_KEYS={"ChatGPT@openai": "your-generated-secret-key"}
 
 # The public HTTPS URL where your DCT API is reachable
 DCT_API_BASE_URL=https://api.yourdomain.com
@@ -22,7 +22,7 @@ DCT_API_BASE_URL=https://api.yourdomain.com
 
 Both go in your `.env` file or however you inject env vars in production.
 
-When `DCT_API_KEY` is set, the three task endpoints (`POST /tasks/enqueue`, `GET /tasks`, `GET /tasks/{id}`) require a bearer token. All other endpoints (health checks, CWOM, etc.) remain unauthenticated.
+Add the entry to any keys already there. Every endpoint needs a key, except health checks, the version and the API schemas. Tasks ChatGPT submits are recorded as requested by the identity you give it here. The older shared `DCT_API_KEY` can only read, so `enqueueTask` refuses it.
 
 ## 2. Verify the OpenAPI Spec
 
@@ -58,7 +58,7 @@ Copy the contents of [`docs/gpt-actions-instructions.md`](gpt-actions-instructio
 2. Under **Authentication**, select:
    - **Authentication type**: API Key
    - **Auth Type**: Bearer
-   - **API Key**: paste your `DCT_API_KEY` value
+   - **API Key**: paste the key you generated for ChatGPT
 3. Under **Schema**, click **Import from URL** and enter:
    ```
    https://api.yourdomain.com/openapi-gpt.json?server=https://api.yourdomain.com
@@ -118,10 +118,10 @@ Note: ngrok URLs change each time you restart the tunnel (unless you have a paid
 |----------|----------|
 | GPT system prompt / instructions | [`docs/gpt-actions-instructions.md`](gpt-actions-instructions.md) |
 | OpenAPI spec endpoint | `GET /openapi-gpt.json[?server=URL]` |
-| Auth dependency | `devops_control_tower/auth.py` |
+| Authentication | `devops_control_tower/auth.py` |
 | Spec builder | `devops_control_tower/gpt_openapi.py` |
-| Config settings | `DCT_API_KEY`, `DCT_API_BASE_URL` in `devops_control_tower/config.py` |
-| Tests | `tests/test_gpt_actions.py` |
+| Config settings | `DCT_AGENT_KEYS`, `DCT_API_BASE_URL` in `devops_control_tower/config.py` |
+| Tests | `tests/test_gpt_actions.py`, `tests/test_auth.py` |
 
 ## Troubleshooting
 
@@ -131,8 +131,12 @@ Note: ngrok URLs change each time you restart the tunnel (unless you have a paid
 - If using ngrok, make sure the tunnel is running
 
 **GPT gets 401 Unauthorized**
-- Verify the API key in the GPT action settings matches `DCT_API_KEY` exactly
+- Verify the API key in the GPT action settings matches its entry in `DCT_AGENT_KEYS` exactly
+- Check the server log: a malformed `DCT_AGENT_KEYS`, a key under 16 characters, or a key used twice is reported there and ignored
 - Make sure auth type is set to "Bearer" (not "Basic" or "Custom")
+
+**GPT gets 403 on enqueueTask**
+- It is using the shared `DCT_API_KEY`, which can only read. Give it a key in `DCT_AGENT_KEYS`.
 
 **GPT gets 422 policy violation on enqueueTask**
 - The target repo must match `DCT_ALLOWED_REPO_PREFIXES`

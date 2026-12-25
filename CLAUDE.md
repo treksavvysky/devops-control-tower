@@ -141,11 +141,22 @@ Error codes: `INVALID_OPERATION`, `REPO_NOT_ALLOWED`, `TIME_BUDGET_TOO_LOW`, `TI
 
 Use `?create_cwom=true` on `/tasks/enqueue` to auto-create CWOM objects.
 
+## Authentication
+
+Every route except health, version and API schemas (`PUBLIC_PATHS` in `auth.py`) needs `Authorization: Bearer <key>`, including MCP over HTTP. With no key configured they refuse everyone. Keys in query strings are never accepted.
+
+- `DCT_AGENT_KEYS` maps identities to keys: `{"Claude@codejourney": "<key>", "human/george": "<key>"}`.
+- The key decides the identity recorded on tasks, runs, audit rows and reviews; what the request body claims is ignored. The executor of a run can't review it.
+- `DCT_API_KEY` (older, shared) has no identity, so it can only read.
+- **New write routes must depend on `require_actor`** and pass the caller to the service; `tests/test_auth.py` checks every route.
+- The stdio MCP server uses `DCT_ACTOR_ID`. That identity is configured, not proven: the process has direct database access.
+
 ## Key Environment Variables
 
 ```bash
 DATABASE_URL=sqlite:///./devops_control_tower.db  # Or postgresql://...
 DCT_ALLOWED_REPO_PREFIXES=myorg/,partnerorg/      # Empty = deny all repos
+DCT_AGENT_KEYS={"Claude@codejourney": "<key>"}    # Who may call the API; empty = nobody
 DCT_TRACE_ROOT=file:///var/lib/dct/runs           # Trace storage (file:// or s3://)
 WORKER_POLL_INTERVAL=5                             # Seconds between polls
 DCT_REVIEW_AUTO_APPROVE=false                      # Auto-approve passing evidence packs
@@ -180,10 +191,11 @@ Key test files:
 - `tests/test_contract_snapshot.py` - Schema contract (prevents breaking changes)
 - `tests/test_cwom_*.py` - CWOM schemas, DB, API, integration
 - `tests/test_cwom_crud_integration.py` - Phase 3: DB round-trips, relationships, join table queries, causality chain (55 tests)
+- `tests/test_auth.py`, `tests/test_mcp_http_auth.py` - Authentication and caller identity (REST; MCP against a real server)
 - `tests/test_audit_log.py` - AuditLog model and service
 - `tests/test_mcp_server.py` - DCT MCP server tools (35 tests, 9 classes)
 
-### Integration test scripts (require running server + `jq`)
+### Integration test scripts (require running server + `jq`, and `DCT_KEY` set to an agent key)
 
 ```bash
 ./scripts/test_intake.sh [BASE_URL]   # 9 tests - end-to-end intake flow
@@ -393,7 +405,7 @@ Three task endpoints are exposed for ChatGPT custom GPTs:
 | `GET /tasks/{id}` | `getTask` | Get task by ID |
 | `GET /tasks` | `listTasks` | List tasks with filters |
 
-**Auth:** Set `DCT_API_KEY` to enable bearer token auth. Leave unset for no auth.
+**Auth:** Give the GPT its own key in `DCT_AGENT_KEYS` (see Authentication). The shared `DCT_API_KEY` can only read.
 
 **OpenAPI Spec:** `GET /openapi-gpt.json` returns a filtered spec for ChatGPT Actions.
 
@@ -401,7 +413,7 @@ Three task endpoints are exposed for ChatGPT custom GPTs:
 
 **Setup in ChatGPT:**
 1. Deploy the API to a public HTTPS endpoint
-2. Set `DCT_API_KEY` and `DCT_API_BASE_URL` environment variables
+2. Set `DCT_AGENT_KEYS` (with an entry for the GPT) and `DCT_API_BASE_URL`
 3. In the GPT builder, import the schema from `https://your-domain/openapi-gpt.json`
 4. Set authentication to "API Key" with "Bearer" type, paste the key
 5. Copy contents of `docs/gpt-actions-instructions.md` into the GPT's instructions
@@ -428,6 +440,7 @@ Add to `.claude/settings.local.json` (or workspace `.mcp.json`):
       "cwd": "/root/projects/devops-control-tower",
       "env": {
         "DATABASE_URL": "postgresql+psycopg2://devops:devops@localhost:5432/devops_control_tower",
+        "DCT_ACTOR_ID": "Claude@codejourney",
         "DCT_ALLOWED_REPO_PREFIXES": "testorg/,myorg/",
         "DCT_TRACE_ROOT": "file:///tmp/dct-traces",
         "DCT_REVIEW_AUTO_APPROVE": "true",

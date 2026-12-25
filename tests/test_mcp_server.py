@@ -878,6 +878,7 @@ class TestNoSelfReview:
         assert review.for_run_id == run_id
 
     def _rest_review(self, db, run_id, ep_id, issue_id, reviewer_id):
+        from devops_control_tower.auth import Caller
         from devops_control_tower.cwom.review_decision import ReviewDecisionCreate
         from devops_control_tower.cwom.routes import create_review
 
@@ -889,7 +890,7 @@ class TestNoSelfReview:
             decision="approved",
             decision_reason="test",
         )
-        return asyncio.run(create_review(body, db=db))
+        return asyncio.run(create_review(body, db=db, caller=Caller(reviewer_id)))
 
     def _ids(self, db, run_id):
         from devops_control_tower.db.cwom_models import CWOMRunModel

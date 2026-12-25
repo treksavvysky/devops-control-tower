@@ -133,7 +133,7 @@ alembic upgrade head
    ```bash
    python3 -m devops_control_tower.main
    ```
-   The API will be available at `http://localhost:8000`. Exposes `/health`, `/tasks`, and `/cwom` endpoints.
+   The API will be available at `http://localhost:8000`. Exposes `/health`, `/tasks`, and `/cwom` endpoints. All but `/health` need a key: set `DCT_AGENT_KEYS` (see `.env.example`).
 
 2. **Start the Worker**:
    ```bash

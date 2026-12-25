@@ -39,6 +39,7 @@ from devops_control_tower.worker.leases import (
     process_expired_leases,
     resolve_held_task,
 )
+from tests.conftest import TEST_IDENTITY, auth_as
 
 BACKENDS = ["sqlite"] + (
     ["postgres"] if os.environ.get("DCT_TEST_POSTGRES_URL") else []
@@ -755,7 +756,7 @@ def test_b2_rest_patch_cannot_change_lifecycle_of_held_task(backend, clock, targ
 
     app.dependency_overrides[get_db] = _db
     try:
-        with TestClient(app) as c:
+        with TestClient(app, headers=auth_as(TEST_IDENTITY)) as c:
             r = c.patch(f"/tasks/{task_id}/status", params={"status": target})
     finally:
         if previous is None:

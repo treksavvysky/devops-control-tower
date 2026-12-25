@@ -35,6 +35,7 @@ from devops_control_tower.db.cwom_models import (
 from devops_control_tower.db.models import ArtifactModel, JobModel, TaskModel
 from devops_control_tower.lifecycle import LifecycleError
 from devops_control_tower.worker.leases import process_expired_leases, resolve_held_task
+from tests.conftest import TEST_IDENTITY, auth_as
 from tests.test_lease_fencing import (  # noqa: F401  (fixtures)
     _as,
     _enqueue,
@@ -593,7 +594,7 @@ def test_c6_rest_review_refuses_cross_issue(backend, monkeypatch):
     previous = app.dependency_overrides.get(get_db)
     app.dependency_overrides[get_db] = _db
     try:
-        with TestClient(app) as c:
+        with TestClient(app, headers=auth_as(TEST_IDENTITY)) as c:
             r = c.post(
                 "/cwom/reviews",
                 json={

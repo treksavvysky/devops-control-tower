@@ -74,18 +74,33 @@ EXECUTOR_VERSION = "0.2.0"
 
 
 def _actor_id() -> Optional[str]:
-    """Identity this MCP server acts for (DCT_ACTOR_ID), or None if unset."""
+    """Who this call acts for.
+
+    Over HTTP: the identity of the caller's API key (None for the shared key).
+    Over stdio: DCT_ACTOR_ID. An HTTP caller never gets the server's identity.
+    """
+    from devops_control_tower.auth import http_caller
     from devops_control_tower.config import get_settings
 
+    caller = http_caller()
+    if caller is not None:
+        return caller.identity
     actor = (get_settings().dct_actor_id or "").strip()
     return actor or None
+
+
+def _actor_kind() -> str:
+    from devops_control_tower.auth import Caller
+
+    return Caller(_actor_id()).kind
 
 
 def _actor_missing_error() -> str:
     return _error(
         "ACTOR_NOT_CONFIGURED",
-        "This DCT MCP server has no executor identity (DCT_ACTOR_ID is unset).",
-        "Set DCT_ACTOR_ID in the MCP server's environment, e.g. Claude@codejourney.",
+        "This DCT MCP connection has no identity, so it can only read.",
+        "Over HTTP, use an agent key from DCT_AGENT_KEYS. Over stdio, set "
+        "DCT_ACTOR_ID in the MCP server's environment, e.g. Claude@codejourney.",
     )
 
 
@@ -353,7 +368,7 @@ def dct_claim_task(task_id: str) -> str:
                     entity_kind="Run",
                     entity_id=run_id,
                     after=run.to_dict(),
-                    actor_kind="agent",
+                    actor_kind=_actor_kind(),
                     actor_id=actor,
                     note=f"Run created via MCP for task {task.id}",
                     trace_id=task.trace_id,
@@ -663,7 +678,7 @@ def dct_report_artifact(
             entity_kind="Artifact",
             entity_id=artifact_id,
             after=artifact.to_dict(),
-            actor_kind="agent",
+            actor_kind=_actor_kind(),
             actor_id=actor,
             note=f"Artifact reported via MCP: {title}",
             trace_id=task.trace_id,
@@ -798,7 +813,7 @@ def dct_complete_task(
                 entity_id=run.id,
                 old_status="running",
                 new_status=run.status,
-                actor_kind="agent",
+                actor_kind=_actor_kind(),
                 actor_id=actor,
                 note=summary,
                 trace_id=task.trace_id,
@@ -1039,7 +1054,7 @@ def dct_submit_review(
 ) -> str:
     """Submit a review decision for an evidence pack.
 
-    The reviewer identity is this server's DCT_ACTOR_ID, not a parameter:
+    The reviewer is the caller's own identity, not a parameter:
     `reviewer_name` is a display label only. A reviewer who executed the run
     is refused (no self-review).
     """
@@ -1079,7 +1094,7 @@ def dct_submit_review(
             "for_run": {"kind": "Run", "id": ep.for_run_id},
             "for_issue": {"kind": "Issue", "id": ep.for_issue_id},
             "reviewer": {
-                "actor_kind": "agent",
+                "actor_kind": _actor_kind(),
                 "actor_id": actor,
                 "display": reviewer_name or actor,
             },
@@ -1092,7 +1107,7 @@ def dct_submit_review(
         try:
             review = review_svc.create(
                 review_data=review_data,
-                actor_kind="agent",
+                actor_kind=_actor_kind(),
                 actor_id=actor,
             )
         except SelfReviewError as exc:
@@ -1196,9 +1211,16 @@ def dct_enqueue_task(
     context_summary: Optional[str] = None,
     idempotency_key: Optional[str] = None,
     create_cwom: bool = True,
-    **kwargs,
+    inputs: Optional[Dict[str, Any]] = None,
+    payload: Optional[Dict[str, Any]] = None,
+    constraints: Optional[Dict[str, Any]] = None,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Submit a new task to the queue."""
+    actor = _actor_id()
+    if not actor:
+        return _actor_missing_error()
+
     db = _get_db()
     try:
         from devops_control_tower.cwom.task_adapter import task_to_cwom
@@ -1211,24 +1233,16 @@ def dct_enqueue_task(
         trace_id = str(uuid.uuid4())
 
         # Resolve operation
-        actual_operation = (
-            operation or type or kwargs.get("operation") or kwargs.get("type")
-        )
+        actual_operation = operation or type
         if not actual_operation:
             return _error(
                 "INVALID_PARAMETERS", "Either 'operation' or 'type' must be provided."
             )
 
         # Resolve target repo, ref, path
-        actual_repo = (
-            target_repo or repo or kwargs.get("repo") or kwargs.get("target_repo")
-        )
-        actual_ref = (
-            target_ref or ref or kwargs.get("ref") or kwargs.get("target_ref") or "main"
-        )
-        actual_path = (
-            target_path or path or kwargs.get("path") or kwargs.get("target_path") or ""
-        )
+        actual_repo = target_repo or repo
+        actual_ref = target_ref or ref or "main"
+        actual_path = target_path or path or ""
 
         if isinstance(target, dict):
             actual_repo = actual_repo or target.get("repo") or target.get("repository")
@@ -1242,18 +1256,17 @@ def dct_enqueue_task(
             )
 
         # Resolve constraints
-        constraints_dict = kwargs.get("constraints")
-        if isinstance(constraints_dict, dict):
+        if constraints:
             time_budget_seconds = (
-                constraints_dict.get("time_budget_seconds") or time_budget_seconds
+                constraints.get("time_budget_seconds") or time_budget_seconds
             )
 
         # Build task spec
         task_data = {
             "version": "1.0",
             "requested_by": {
-                "kind": "agent",
-                "id": _actor_id() or "unidentified-mcp-client",
+                "kind": _actor_kind(),
+                "id": actor,
                 "label": "DCT MCP client",
             },
             "objective": objective,
@@ -1268,11 +1281,9 @@ def dct_enqueue_task(
                 "allow_network": False,
                 "allow_secrets": False,
             },
-            "inputs": kwargs.get("inputs") or kwargs.get("payload") or {},
-            "acceptance_criteria": acceptance_criteria
-            or kwargs.get("acceptance_criteria")
-            or [],
-            "metadata": kwargs.get("metadata") or {},
+            "inputs": inputs or payload or {},
+            "acceptance_criteria": acceptance_criteria or [],
+            "metadata": metadata or {},
         }
         if idempotency_key:
             task_data["idempotency_key"] = idempotency_key
@@ -1303,8 +1314,8 @@ def dct_enqueue_task(
             entity_kind="Task",
             entity_id=str(db_task.id),
             after=db_task.to_dict(),
-            actor_kind="agent",
-            actor_id=_actor_id() or "unidentified-mcp-client",
+            actor_kind=_actor_kind(),
+            actor_id=actor,
             note="Task created via MCP dct_enqueue_task",
             trace_id=trace_id,
         )
@@ -1360,7 +1371,8 @@ def main():
     # Re-read settings from current process env (MCP config sets env vars)
     from devops_control_tower.config import reset_settings
 
-    reset_settings()
+    if not (reset_settings().dct_actor_id or "").strip():
+        sys.exit("dct-mcp: set DCT_ACTOR_ID (e.g. Claude@codejourney) to start.")
     server.run(transport="stdio")
 
 

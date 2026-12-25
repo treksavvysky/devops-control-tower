@@ -31,7 +31,7 @@ issue), the issue and the audit entries commit together (review C1).
 Operator authorization: :func:`resolve_held_task` records the operator ID it
 is given but does not *verify* it. Anyone who can run ``dct-held`` against the
 DCT database (including an agent with a shell on that host) can resolve a
-hold. Operator authentication is DEVOPS-CON-5.
+hold: API keys (auth.py) protect the REST and MCP routes, not this command.
 """
 
 from __future__ import annotations

@@ -30,7 +30,7 @@ row lock; SQLite database write lock) until the caller commits. A concurrent
 hold, requeue or claim therefore serializes with the write: it happens either
 entirely before it (and the fence refuses) or entirely after it commits.
 
-Not enforced here (DEVOPS-CON-5): caller authentication. Identities passed in
+Not enforced here: caller authentication (see auth.py). Identities passed in
 (executor actor, operator) are as trustworthy as the surface that supplied
 them; a claim generation is a fencing token, not a credential.
 """

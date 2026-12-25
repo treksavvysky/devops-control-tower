@@ -3,8 +3,9 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from devops_control_tower.main import app
+from tests.conftest import TEST_IDENTITY, auth_as
 
-client = TestClient(app)
+client = TestClient(app, headers=auth_as(TEST_IDENTITY))
 
 
 def test_healthz():

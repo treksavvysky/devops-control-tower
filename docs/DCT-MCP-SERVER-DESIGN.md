@@ -1301,6 +1301,7 @@ With the server running and Claude Code connected:
 ```bash
 # 1. Seed a task via REST API
 curl -X POST http://localhost:8000/tasks/enqueue \
+  -H "Authorization: Bearer $DCT_KEY" \
   -H "Content-Type: application/json" \
   -d '{"objective": "Add a hello world endpoint", "operation": "code_change", ...}'
 

@@ -158,15 +158,22 @@ class Settings(BaseSettings):
         description="Number of tasks to claim per poll cycle.",
     )
 
-    # ChatGPT Actions Integration
+    # Authentication (DEVOPS-CON-5); see auth.py
+    dct_agent_keys: str = Field(
+        default="",
+        validation_alias="DCT_AGENT_KEYS",
+        description=(
+            "JSON object mapping identities to API keys, e.g. "
+            '{"Claude@codejourney": "<key>", "human/george": "<key>"}.'
+        ),
+    )
     dct_api_key: Optional[str] = Field(
         default=None,
         validation_alias="DCT_API_KEY",
-        description=(
-            "Static API key for external integrations (ChatGPT Actions). "
-            "If unset, auth is disabled."
-        ),
+        description="Older shared API key. It carries no identity: read-only.",
     )
+
+    # ChatGPT Actions Integration
     dct_api_base_url: str = Field(
         default="http://localhost:8000",
         validation_alias="DCT_API_BASE_URL",
@@ -190,9 +197,8 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="DCT_ACTOR_ID",
         description=(
-            "Identity of the agent this MCP server acts for (e.g. Claude@codejourney). "
-            "Required to claim tasks; recorded on runs, artifacts, audit rows "
-            "and reviews."
+            "Identity the stdio MCP server acts for (e.g. Claude@codejourney); it "
+            "won't start without one. Over HTTP the API key decides instead."
         ),
     )
     dct_authorized_experiments: str = Field(

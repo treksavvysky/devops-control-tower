@@ -30,6 +30,7 @@ The DCT MCP server should be configured in the project's `.claude/settings.local
       "args": ["-m", "devops_control_tower.mcp"],
       "cwd": "/root/projects/devops-control-tower",
       "env": {
+        "DCT_ACTOR_ID": "Claude@codejourney",
         "DATABASE_URL": "postgresql+psycopg2://devops:devops@localhost:5432/devops_control_tower",
         "DCT_ALLOWED_REPO_PREFIXES": "testorg/,myorg/",
         "DCT_TRACE_ROOT": "file:///tmp/dct-traces",
