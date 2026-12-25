@@ -28,4 +28,8 @@ Give the task `inputs.prompt` instead of `inputs.launch`, and add `--model-token
 
 The container still has no network. `broker.py`, on the host, is its only way out. It accepts model calls, adds the token and sends them to `api.anthropic.com`. The token never enters the container. The broker refuses other paths, and model calls that could reach further: web search or fetch, remote MCP servers, code execution, and content fetched by URL. It allows 100 calls per task.
 
+A `code_change` task also gives the agent editing tools. It works on its own copy, and everything it changed comes back as the `changes.patch` artifact. Nothing applies the patch: a reviewer reads it, reruns the tests and decides. New files that the repository's `.gitignore` names are left out. If nothing changed, the task fails.
+
+Use `--read-only PATH` to give the agent the project's test tools, such as a virtual environment and the Python it was made from.
+
 The agent sees the repository, so its contents go to the model.

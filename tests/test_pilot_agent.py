@@ -1,6 +1,7 @@
 """Agent mode of the pilot executor (DEVOPS-CON-12)."""
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -72,3 +73,44 @@ def test_the_reply_becomes_the_report_and_the_token_stays_out(tmp_path, source):
 def test_a_failed_agent_is_not_a_report(tmp_path, source, script):
     result = agent(tmp_path, is_error=True, script=script).run("Look", source, 20)
     assert result.collect_error and "report.md" not in result.files
+
+
+# Edits like an agent would, and leaves a cache behind
+EDITOR = """#!/usr/bin/python3
+import json, os, sys
+if %s:
+    open("a.txt", "w").write("changed\\n")
+    open("new.txt", "w").write("new\\n")
+    os.path.exists("old.txt") and os.remove("old.txt")
+    os.mkdir("cache"); open("cache/x", "w").write("x")
+tools = sys.argv[sys.argv.index("--tools") + 1]
+print(json.dumps({"result": tools, "is_error": False}))
+"""
+
+
+@needs_container
+def test_a_code_change_comes_back_as_a_patch(tmp_path, source):
+    (source / "old.txt").write_text("old\n")
+    (source / ".gitignore").write_text("cache/\n")
+    result = agent(tmp_path, script=EDITOR % True).run("Fix", source, 20, edit=True)
+    assert result.collect_error is None
+    assert result.files["report.md"].decode().endswith(",Edit,Write")
+    assert (source / "a.txt").read_text() == "x"  # the original is untouched
+    patch = result.files["changes.patch"]
+    subprocess.run(["git", "apply"], input=patch, cwd=source, check=True)
+    names = sorted(p.name for p in source.iterdir())
+    assert names == [".gitignore", "a.txt", "new.txt"]
+    assert (source / "a.txt").read_text() == "changed\n"
+
+
+@needs_container
+def test_a_code_change_that_changes_nothing_fails(tmp_path, source):
+    result = agent(tmp_path, script=EDITOR % False).run("Fix", source, 20, edit=True)
+    assert result.collect_error == "the agent changed nothing"
+
+
+@needs_container
+def test_other_tasks_get_no_editing_tools_and_no_patch(tmp_path, source):
+    result = agent(tmp_path, script=EDITOR % True).run("Look", source, 20)
+    assert result.files["report.md"] == b"Read,Grep,Glob,Bash"
+    assert "changes.patch" not in result.files
