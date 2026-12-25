@@ -120,6 +120,7 @@ def task_to_cwom(
         actor_id=requested_by.get("id", "unknown"),
         display=requested_by.get("label"),
     )
+    audit_as = {"actor_kind": actor.actor_kind.value, "actor_id": actor.actor_id}
 
     # 1. Get or create Repo
     repo_service = RepoService(db)
@@ -139,7 +140,7 @@ def task_to_cwom(
             ),
             default_branch=repo_ref,
         )
-        repo = repo_service.create(repo_create)
+        repo = repo_service.create(repo_create, **audit_as)
 
     # 2. Create ConstraintSnapshot
     constraints_data = task_data.get("constraints", {})
@@ -182,7 +183,7 @@ def task_to_cwom(
             "allow_secrets": allow_secrets,
         },
     )
-    constraint_snapshot = constraint_service.create(constraint_create)
+    constraint_snapshot = constraint_service.create(constraint_create, **audit_as)
 
     # 3. Create Issue
     issue_service = IssueService(db)
@@ -220,10 +221,10 @@ def task_to_cwom(
             "evidence_requirements": evidence_requirements,
         },
     )
-    issue = issue_service.create(issue_create)
+    issue = issue_service.create(issue_create, **audit_as)
 
     # Link constraint snapshot to issue
-    issue_service.link_constraint_snapshot(issue.id, constraint_snapshot.id)
+    issue_service.link_constraint_snapshot(issue.id, constraint_snapshot.id, **audit_as)
 
     # 4. Create ContextPacket
     context_service = ContextPacketService(db)
@@ -256,7 +257,7 @@ def task_to_cwom(
             "task_inputs": inputs_data,
         },
     )
-    context_packet = context_service.create(context_create)
+    context_packet = context_service.create(context_create, **audit_as)
 
     # Link context packet to issue
     issue_service.link_context_packet(issue.id, context_packet.id)

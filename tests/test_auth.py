@@ -5,12 +5,12 @@ import re
 import uuid
 
 import pytest
-from tests.conftest import TEST_KEYS, auth_as
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from devops_control_tower import auth, config
 from devops_control_tower.api import app
+from tests.conftest import TEST_KEYS, auth_as
 
 SHARED_KEY = "test-shared-key-0001"
 READ = {"GET", "HEAD"}
@@ -156,8 +156,6 @@ class TestCredentials:
         assert response.status_code == 200
 
 
-
-
 class TestIdentityBinding:
     """The key decides who acts, whatever the body claims."""
 
@@ -174,6 +172,21 @@ class TestIdentityBinding:
         body = self.enqueue(client, valid_task_payload, "Tester@pytest")
         assert body["task"]["requested_by"]["id"] == "Tester@pytest"
         assert body["task"]["requested_by"]["kind"] == "agent"
+
+    def test_objects_created_by_enqueue_are_audited_as_the_caller(
+        self, client, valid_task_payload
+    ):
+        from devops_control_tower.db.audit_models import AuditLogModel
+        from tests.conftest import TestSessionLocal
+
+        cwom = self.enqueue(client, valid_task_payload, "Tester@pytest")["cwom"]
+        ids = [cwom[k] for k in ("issue_id", "context_packet_id")]
+        ids.append(cwom["constraint_snapshot_id"])
+        with TestSessionLocal() as db:
+            rows = db.query(AuditLogModel).filter(AuditLogModel.entity_id.in_(ids))
+            created = [r for r in rows if r.action == "created"]
+            assert len(created) == 3
+            assert {r.actor_id for r in rows} == {"Tester@pytest"}  # links too
 
     def test_human_identity_is_recorded_as_human(self, client, valid_task_payload):
         body = self.enqueue(client, valid_task_payload, "human/george")
@@ -198,9 +211,8 @@ class TestIdentityBinding:
         return cwom["issue_id"], response.json()["run"]
 
     def test_run_executor_and_audit_are_the_caller(self, client, valid_task_payload):
-        from tests.conftest import TestSessionLocal
-
         from devops_control_tower.db.audit_models import AuditLogModel
+        from tests.conftest import TestSessionLocal
 
         _, run = self.make_run(
             client, valid_task_payload, "Tester@pytest", "Reviewer@pytest"
@@ -211,14 +223,13 @@ class TestIdentityBinding:
             assert {r.actor_id for r in rows} == {"Tester@pytest"}
 
     def under_review(self, issue_id, run_id):
-        from tests.conftest import TestSessionLocal
-
         from devops_control_tower.cwom.primitives import generate_ulid
         from devops_control_tower.db.cwom_models import (
             CWOMEvidencePackModel,
             CWOMIssueModel,
             CWOMRunModel,
         )
+        from tests.conftest import TestSessionLocal
 
         with TestSessionLocal() as db:
             run = db.get(CWOMRunModel, run_id)

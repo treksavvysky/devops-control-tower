@@ -211,7 +211,12 @@ async def create_context_packet(
     db_packet = service.create(packet, actor_kind=caller.kind, actor_id=caller.identity)
 
     # Auto-link to the issue
-    issue_service.link_context_packet(packet.for_issue.id, db_packet.id)
+    issue_service.link_context_packet(
+        packet.for_issue.id,
+        db_packet.id,
+        actor_kind=caller.kind,
+        actor_id=caller.identity,
+    )
 
     return {
         "status": "success",
