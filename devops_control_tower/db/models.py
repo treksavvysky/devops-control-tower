@@ -135,6 +135,8 @@ class TaskModel(Base):
 
     # CWOM Integration (Phase 4)
     cwom_issue_id = Column(String(128), nullable=True, index=True)
+    # The Fluxion issue this task is for (DEVOPS-CON-6)
+    fluxion_issue = Column(String(64), nullable=True, index=True)
 
     # Sprint-0: Trace ID for end-to-end causality tracking
     trace_id = Column(String(36), nullable=True, index=True)
@@ -189,6 +191,7 @@ class TaskModel(Base):
             "error": self.error,
             "trace_path": self.trace_path,
             "cwom_issue_id": self.cwom_issue_id,
+            "fluxion_issue": self.fluxion_issue,
             "trace_id": self.trace_id,
         }
 

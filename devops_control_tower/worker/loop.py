@@ -282,6 +282,7 @@ class WorkerLoop:
             repo_kind="Repo",
             task_id=str(task.id),
             claim_generation=claim_generation,
+            fluxion_issue=task.fluxion_issue,
             status="running",
             mode="system",  # Worker is system-driven
             executor={

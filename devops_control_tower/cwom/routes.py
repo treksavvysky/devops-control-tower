@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..auth import Caller, require_actor
 from ..db.base import get_db
 from .artifact import ArtifactCreate
+from .attestation import attestation_report
 from .constraint_snapshot import ConstraintSnapshotCreate
 from .context_packet import ContextPacketCreate
 from .doctrine_ref import DoctrineRefCreate
@@ -692,6 +693,23 @@ async def get_evidence_pack_for_run(
         **evidence_pack.to_dict(),
         "production_eligibility": production_eligibility(db, evidence_pack),
     }
+
+
+@router.get("/runs/{run_id}/attestation")
+async def get_attestation_for_run(
+    run_id: str,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """What a Fluxion attestor needs to cite for a reviewed Run."""
+    run = RunService(db).get(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    report = attestation_report(db, run)
+    if report is None:
+        raise HTTPException(
+            status_code=409, detail=f"Run '{run_id}' has not been reviewed yet"
+        )
+    return report
 
 
 @router.get("/issues/{issue_id}/evidence-packs")

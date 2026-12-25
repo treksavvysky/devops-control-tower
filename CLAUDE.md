@@ -132,6 +132,7 @@ Error codes: `INVALID_OPERATION`, `REPO_NOT_ALLOWED`, `TIME_BUDGET_TOO_LOW`, `TI
 | `/cwom/evidence-packs/{id}` | GET | Get evidence pack |
 | `/cwom/evidence-packs` | GET | List evidence packs |
 | `/cwom/runs/{id}/evidence-pack` | GET | Get evidence pack for run |
+| `/cwom/runs/{id}/attestation` | GET | What a Fluxion attestor cites for a reviewed run |
 | `/cwom/issues/{id}/evidence-packs` | GET | List evidence packs for issue |
 | `/cwom/reviews` | POST | Submit review decision (approved/rejected/needs_changes) |
 | `/cwom/reviews/{id}` | GET | Get review by ID |
@@ -140,6 +141,14 @@ Error codes: `INVALID_OPERATION`, `REPO_NOT_ALLOWED`, `TIME_BUDGET_TOO_LOW`, `TI
 | `/cwom/issues/{id}/reviews` | GET | List reviews for issue |
 
 Use `?create_cwom=true` on `/tasks/enqueue` to auto-create CWOM objects.
+
+## Fluxion
+
+Fluxion governs the work; DCT governs attempts at it. DCT never writes to Fluxion, and nothing in DCT means an issue is done.
+
+- Send `fluxion_issue` (e.g. `DEVOPS-CON-6`) when enqueuing. It is stored on the Task and each Run. Only the format is checked.
+- A CWOM Issue is DCT's internal container for attempts. Its `status` says how they are going (`status_scope: dct_execution`); `done` means a run passed review, not that the work is accepted.
+- `GET /cwom/runs/{id}/attestation` (and `attestation` in `dct_get_run`) gives a Fluxion attestor the run, evidence pack and review IDs, verdict and digests. It answers 409 until the run is reviewed.
 
 ## Authentication
 
@@ -340,6 +349,10 @@ h9c0d1e2f3a4 (artifact_root_uri on runs)
 i0d1e2f3a4b5 (evidence_packs table)
     ↓
 j1e2f3a4b5c6 (review_decisions table, under_review status)
+    ↓
+... (leases, claims and proof stage; see the versions directory)
+    ↓
+p7e8f9a0b1c2 (fluxion_issue on tasks and runs)
 ```
 
 ## Worker Reference

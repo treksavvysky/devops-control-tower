@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, constr
 
+from ..fluxion import FluxionIssueId
 from .enums import RunMode, Status
 from .primitives import (
     Cost,
@@ -80,6 +81,11 @@ class Run(BaseModel):
         None, description="Failure information (if run failed)"
     )
 
+    fluxion_issue: Optional[FluxionIssueId] = Field(
+        default=None,
+        description="The Fluxion issue this work is for, e.g. DEVOPS-CON-6",
+    )
+
     # Metadata
     tags: List[str] = Field(default_factory=list, description="Categorization tags")
     meta: Dict[str, Any] = Field(
@@ -107,6 +113,7 @@ class RunCreate(BaseModel):
     executor: Executor
     inputs: RunInputs = Field(default_factory=RunInputs)
     plan: RunPlan = Field(default_factory=RunPlan)
+    fluxion_issue: Optional[FluxionIssueId] = None
     tags: List[str] = Field(default_factory=list)
     meta: Dict[str, Any] = Field(default_factory=dict)
 
