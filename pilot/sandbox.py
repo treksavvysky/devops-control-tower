@@ -99,10 +99,10 @@ os.execvp(argv[0], argv)
 # First process inside the sandbox: check the isolation, run the command, then
 # send back the requested files.
 _INIT = r"""
-import json, os, shutil, socket, subprocess, sys, tarfile
+import json, os, shutil, socket, subprocess, sys, tarfile, threading
 fd, out = int(sys.argv[1]), int(sys.argv[2])
 sizes = json.loads(sys.argv[3])
-collect, argv = json.loads(sys.argv[4]), sys.argv[5:]
+collect, ports, argv = json.loads(sys.argv[4]), json.loads(sys.argv[5]), sys.argv[6:]
 os.set_inheritable(fd, False); os.set_inheritable(out, False)
 status = dict(l.split(":\t", 1) for l in open("/proc/self/status").read().splitlines()
               if ":\t" in l)
@@ -127,6 +127,27 @@ checks = {
 os.write(fd, (json.dumps(checks) + "\n").encode())
 if not all(checks.values()):
     sys.exit(98)
+def pump(a, b):
+    try:
+        while data := a.recv(65536):
+            b.sendall(data)
+        b.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+def forward(server, path):
+    while True:
+        inside, _ = server.accept()
+        outside = socket.socket(socket.AF_UNIX)
+        try:
+            outside.connect(path)
+        except OSError:
+            inside.close()
+            continue
+        for ends in ((inside, outside), (outside, inside)):
+            threading.Thread(target=pump, args=ends, daemon=True).start()
+for port, path in ports.items():
+    server = socket.create_server(("127.0.0.1", int(port)))
+    threading.Thread(target=forward, args=(server, path), daemon=True).start()
 shutil.copytree("/src", "/workspace", symlinks=True, dirs_exist_ok=True)
 try:
     code = subprocess.run(argv, stdin=subprocess.DEVNULL).returncode
@@ -190,11 +211,13 @@ def run(
     collect: Sequence[str] = (),
     read_only: Sequence[Path] = (),
     env: Optional[Dict[str, str]] = None,
+    services: Optional[Dict[int, Path]] = None,
 ) -> Result:
     """Run ``argv`` on a private copy of ``source``. No shell is involved.
 
     ``collect`` names files to bring back. ``read_only`` directories (such as a
-    toolchain) appear at the same path inside.
+    toolchain) appear at the same path inside. ``services`` maps a port on the
+    container's own loopback to a unix socket on the host: the only way out.
     """
     _check_collect(collect)
     want = {
@@ -233,10 +256,14 @@ def run(
             bwrap += ["--ro-bind", str(path), str(path)]
         for name, value in (env or {}).items():
             bwrap += ["--setenv", name, value]
+        ports = {}
+        for port, path in (services or {}).items():
+            ports[port] = f"/run/service-{port}"
+            bwrap += ["--bind", str(path), ports[port]]
         bwrap += ["--remount-ro", "/", "--chdir", "/workspace", "--"]
         bwrap += ["/usr/bin/python3", "-I", "-c", _INIT]
         bwrap += [str(status_w), str(out_w), json.dumps(sizes)]
-        bwrap += [json.dumps(list(collect))]
+        bwrap += [json.dumps(list(collect)), json.dumps(ports)]
         bwrap += argv
 
         scope = ["systemd-run", "--user", "--scope", "-q", "--collect", "--unit", unit]
