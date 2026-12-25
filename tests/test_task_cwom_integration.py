@@ -1,7 +1,7 @@
 """
 Tests for Task-CWOM integration (Phase 4).
 
-Tests the bidirectional mapping between JCT V1 Tasks and CWOM objects.
+Tests the bidirectional mapping between DCT V1 Tasks and CWOM objects.
 """
 
 import pytest

@@ -1,5 +1,5 @@
 """
-Task executors for JCT Worker.
+Task executors for DCT Worker.
 
 v0: StubExecutor - proves pipeline works, creates placeholder artifacts
 v1+: Real executors (LLM agents, external services, containers)

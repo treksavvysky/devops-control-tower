@@ -11,10 +11,17 @@
 #   - Server running (python -m devops_control_tower.main)
 #   - Database migrated (alembic upgrade head)
 #   - jq installed (for JSON parsing)
+#   - DCT_KEY set to an agent key (see DCT_AGENT_KEYS)
 
 set -e
 
 BASE_URL="${1:-http://localhost:8000}"
+
+# Every request carries your key; -K keeps it out of the process list
+: "${DCT_KEY:?set DCT_KEY to a key from DCT_AGENT_KEYS on the server}"
+curl() {
+    command curl -K <(printf 'header = "Authorization: Bearer %s"\n' "$DCT_KEY") "$@"
+}
 PASS=0
 FAIL=0
 TESTS_RUN=0
@@ -179,8 +186,8 @@ echo "  Issue ID: $TASK_ISSUE_ID"
 echo ""
 echo "=== Test 3: Run Worker ==="
 
-export JCT_TRACE_ROOT="${JCT_TRACE_ROOT:-file:///tmp/jct-review-test}"
-mkdir -p "${JCT_TRACE_ROOT#file://}"
+export DCT_TRACE_ROOT="${DCT_TRACE_ROOT:-file:///tmp/dct-review-test}"
+mkdir -p "${DCT_TRACE_ROOT#file://}"
 
 echo "Starting worker..."
 timeout 15s python3 -m devops_control_tower.worker --poll-interval 1 &

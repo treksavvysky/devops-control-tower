@@ -1,5 +1,5 @@
 """
-Trace storage abstraction for JCT Worker.
+Trace storage abstraction for DCT Worker.
 
 v0: file:// support (local filesystem)
 v2: s3:// support (add S3 handler without changing worker code)
@@ -59,7 +59,7 @@ class FileTraceStore(TraceStore):
     """Local filesystem trace store (file:// URIs).
 
     Structure:
-        /var/lib/jct/runs/{run_id}/
+        /var/lib/dct/runs/{run_id}/
         ├── trace.log           # Human-readable execution log
         ├── events.jsonl        # Structured events (machine-parseable)
         ├── manifest.json       # Run metadata, timestamps, final status
@@ -125,7 +125,7 @@ def create_trace_store(uri: str, run_id: str) -> TraceStore:
     """Factory function to create appropriate TraceStore from URI.
 
     Args:
-        uri: Base URI (e.g., "file:///var/lib/jct/runs" or "s3://bucket/prefix")
+        uri: Base URI (e.g., "file:///var/lib/dct/runs" or "s3://bucket/prefix")
         run_id: Run ID to create trace folder for
 
     Returns:
@@ -137,7 +137,7 @@ def create_trace_store(uri: str, run_id: str) -> TraceStore:
     parsed = urlparse(uri)
 
     if parsed.scheme == "file":
-        # file:///var/lib/jct/runs -> /var/lib/jct/runs/{run_id}
+        # file:///var/lib/dct/runs -> /var/lib/dct/runs/{run_id}
         base_path = Path(parsed.path) / run_id
         return FileTraceStore(base_path)
 
@@ -157,7 +157,7 @@ def get_trace_uri(base_uri: str, run_id: str) -> str:
     """Construct full trace URI for a run.
 
     Args:
-        base_uri: Base URI from config (e.g., "file:///var/lib/jct/runs")
+        base_uri: Base URI from config (e.g., "file:///var/lib/dct/runs")
         run_id: Run ID
 
     Returns:

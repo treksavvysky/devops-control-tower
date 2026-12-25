@@ -14,9 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from devops_control_tower.api import app
+from tests.conftest import TEST_IDENTITY, auth_as
 
 # Use a module-level client - DB is configured in conftest.py
-client = TestClient(app)
+client = TestClient(app, headers=auth_as(TEST_IDENTITY))
 
 
 class TestRepoEndpoints:

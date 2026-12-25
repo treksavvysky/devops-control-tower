@@ -1,5 +1,5 @@
 """
-JCT Worker CLI entry point.
+DCT Worker CLI entry point.
 
 Usage:
     python -m devops_control_tower.worker [OPTIONS]
@@ -20,7 +20,7 @@ from .loop import run_worker
 def main() -> int:
     """Main entry point for worker CLI."""
     parser = argparse.ArgumentParser(
-        description="JCT Worker - processes queued tasks",
+        description="DCT Worker - processes queued tasks",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -56,7 +56,7 @@ Examples:
 
     args = parser.parse_args()
 
-    print("Starting JCT Worker...")
+    print("Starting DCT Worker...")
     print(f"  Executor: {args.executor}")
     print(f"  Poll interval: {args.poll_interval or 'from config'}")
     print(f"  Claim limit: {args.claim_limit or 'from config'}")

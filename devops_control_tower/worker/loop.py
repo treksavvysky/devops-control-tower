@@ -1,5 +1,5 @@
 """
-JCT Worker Loop - processes queued tasks.
+DCT Worker Loop - processes queued tasks.
 
 v0 spine: queued task → Worker → trace folder
 
@@ -205,7 +205,7 @@ class WorkerLoop:
             run = self._create_run(db, task, token.generation)
             if run:
                 run.artifact_root_uri = get_trace_uri(
-                    self.settings.jct_trace_root, str(run.id)
+                    self.settings.dct_trace_root, str(run.id)
                 )
             db.commit()
         except LifecycleError as exc:
@@ -221,7 +221,7 @@ class WorkerLoop:
 
         try:
             store = create_trace_store(
-                self.settings.jct_trace_root, str(run.id) if run else str(task.id)
+                self.settings.dct_trace_root, str(run.id) if run else str(task.id)
             )
 
             # Build execution context

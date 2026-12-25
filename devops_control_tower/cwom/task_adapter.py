@@ -1,7 +1,7 @@
 """
 CWOM v0.1 Task Adapter.
 
-Provides bidirectional conversion between JCT V1 Task system and CWOM objects.
+Provides bidirectional conversion between DCT V1 Task system and CWOM objects.
 This adapter enables gradual migration from Tasks to CWOM while maintaining
 backward compatibility.
 
@@ -80,7 +80,7 @@ def task_to_cwom(
     db: Session,
 ) -> CWOMObjects:
     """
-    Convert a JCT V1 Task to CWOM objects.
+    Convert a DCT V1 Task to CWOM objects.
 
     Creates or retrieves:
     - Repo (get-or-create by slug from target.repo)
@@ -120,6 +120,7 @@ def task_to_cwom(
         actor_id=requested_by.get("id", "unknown"),
         display=requested_by.get("label"),
     )
+    audit_as = {"actor_kind": actor.actor_kind.value, "actor_id": actor.actor_id}
 
     # 1. Get or create Repo
     repo_service = RepoService(db)
@@ -134,12 +135,12 @@ def task_to_cwom(
             name=repo_name,
             slug=repo_slug,
             source=Source(
-                system="jct",  # Created via JCT task system
+                system="dct",  # Created via DCT task system
                 external_id=repo_slug,
             ),
             default_branch=repo_ref,
         )
-        repo = repo_service.create(repo_create)
+        repo = repo_service.create(repo_create, **audit_as)
 
     # 2. Create ConstraintSnapshot
     constraints_data = task_data.get("constraints", {})
@@ -175,14 +176,14 @@ def task_to_cwom(
             risk=risk_constraint,
         ),
         meta={
-            "source": "jct_task",
+            "source": "dct_task",
             "idempotency_key": task_data.get("idempotency_key"),
             "time_budget_seconds": time_budget,
             "allow_network": allow_network,
             "allow_secrets": allow_secrets,
         },
     )
-    constraint_snapshot = constraint_service.create(constraint_create)
+    constraint_snapshot = constraint_service.create(constraint_create, **audit_as)
 
     # 3. Create Issue
     issue_service = IssueService(db)
@@ -214,16 +215,16 @@ def task_to_cwom(
             criteria=acceptance_criteria,
         ),
         meta={
-            "source": "jct_task",
+            "source": "dct_task",
             "idempotency_key": task_data.get("idempotency_key"),
             "task_metadata": task_data.get("metadata", {}),
             "evidence_requirements": evidence_requirements,
         },
     )
-    issue = issue_service.create(issue_create)
+    issue = issue_service.create(issue_create, **audit_as)
 
     # Link constraint snapshot to issue
-    issue_service.link_constraint_snapshot(issue.id, constraint_snapshot.id)
+    issue_service.link_constraint_snapshot(issue.id, constraint_snapshot.id, **audit_as)
 
     # 4. Create ContextPacket
     context_service = ContextPacketService(db)
@@ -235,7 +236,7 @@ def task_to_cwom(
     context_create = ContextPacketCreate(
         for_issue=Ref(kind=ObjectKind.ISSUE, id=issue.id),
         version="1.0",
-        summary="Initial context from JCT task",
+        summary="Initial context from DCT task",
         # ContextInputs is for documents/blobs - leave empty, use meta for task inputs
         assumptions=[
             f"Target branch: {repo_ref}",
@@ -246,7 +247,7 @@ def task_to_cwom(
             kind=ObjectKind.CONSTRAINT_SNAPSHOT, id=constraint_snapshot.id
         ),
         meta={
-            "source": "jct_task",
+            "source": "dct_task",
             "idempotency_key": task_data.get("idempotency_key"),
             "acceptance_criteria": acceptance_criteria,
             "evidence_requirements": evidence_requirements,
@@ -256,10 +257,10 @@ def task_to_cwom(
             "task_inputs": inputs_data,
         },
     )
-    context_packet = context_service.create(context_create)
+    context_packet = context_service.create(context_create, **audit_as)
 
     # Link context packet to issue
-    issue_service.link_context_packet(issue.id, context_packet.id)
+    issue_service.link_context_packet(issue.id, context_packet.id, **audit_as)
 
     return CWOMObjects(
         repo=repo,
@@ -276,7 +277,7 @@ def issue_to_task(
     repo: Optional[CWOMRepoModel] = None,
 ) -> Dict[str, Any]:
     """
-    Convert CWOM Issue (with related objects) back to JCT V1 Task format.
+    Convert CWOM Issue (with related objects) back to DCT V1 Task format.
 
     This provides backward compatibility for clients expecting Task format.
 

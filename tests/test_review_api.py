@@ -8,9 +8,12 @@ from fastapi.testclient import TestClient
 
 from devops_control_tower.api import app
 from devops_control_tower.db.cwom_models import CWOMEvidencePackModel
+from tests.conftest import TEST_IDENTITY, auth_as
 
 # Use module-level client (DB configured in conftest.py)
-client = TestClient(app)
+client = TestClient(app, headers=auth_as(TEST_IDENTITY))
+# Runs are created (so executed) by TEST_IDENTITY; someone else must review them
+REVIEWER = "human/george"
 
 # Unique suffix per module to avoid collisions with other test files
 _SUFFIX = "review"
@@ -133,6 +136,7 @@ class TestCreateReview:
 
         resp = client.post(
             "/cwom/reviews",
+            headers=auth_as(REVIEWER),
             json={
                 "for_evidence_pack": {"kind": "EvidencePack", "id": ep_id},
                 "for_run": {"kind": "Run", "id": ids["run_id"]},
@@ -150,7 +154,7 @@ class TestCreateReview:
         data = resp.json()
         assert data["status"] == "success"
         assert data["review"]["decision"] == "approved"
-        assert data["review"]["reviewer"]["actor_id"] == "alice"
+        assert data["review"]["reviewer"]["actor_id"] == REVIEWER  # not "alice"
 
         # Verify Issue transitioned to done
         issue_resp = client.get(f"/cwom/issues/{ids['issue_id']}")
@@ -167,6 +171,7 @@ class TestCreateReview:
 
         resp = client.post(
             "/cwom/reviews",
+            headers=auth_as(REVIEWER),
             json={
                 "for_evidence_pack": {"kind": "EvidencePack", "id": ep_id},
                 "for_run": {"kind": "Run", "id": ids["run_id"]},
@@ -193,6 +198,7 @@ class TestCreateReview:
 
         resp = client.post(
             "/cwom/reviews",
+            headers=auth_as(REVIEWER),
             json={
                 "for_evidence_pack": {"kind": "EvidencePack", "id": ep_id},
                 "for_run": {"kind": "Run", "id": ids["run_id"]},
@@ -217,6 +223,7 @@ class TestCreateReview:
 
         resp = client.post(
             "/cwom/reviews",
+            headers=auth_as(REVIEWER),
             json={
                 "for_evidence_pack": {"kind": "EvidencePack", "id": ep_id},
                 "for_run": {"kind": "Run", "id": ids["run_id"]},
@@ -235,6 +242,7 @@ class TestCreateReview:
 
         resp = client.post(
             "/cwom/reviews",
+            headers=auth_as(REVIEWER),
             json={
                 "for_evidence_pack": {"kind": "EvidencePack", "id": "nonexistent"},
                 "for_run": {"kind": "Run", "id": ids["run_id"]},
@@ -259,6 +267,7 @@ class TestGetReview:
         # Create review
         create_resp = client.post(
             "/cwom/reviews",
+            headers=auth_as(REVIEWER),
             json={
                 "for_evidence_pack": {"kind": "EvidencePack", "id": ep_id},
                 "for_run": {"kind": "Run", "id": ids["run_id"]},
@@ -310,6 +319,7 @@ class TestReviewConvenienceEndpoints:
         # Create review
         client.post(
             "/cwom/reviews",
+            headers=auth_as(REVIEWER),
             json={
                 "for_evidence_pack": {"kind": "EvidencePack", "id": ep_id},
                 "for_run": {"kind": "Run", "id": ids["run_id"]},
@@ -336,6 +346,7 @@ class TestReviewConvenienceEndpoints:
 
         client.post(
             "/cwom/reviews",
+            headers=auth_as(REVIEWER),
             json={
                 "for_evidence_pack": {"kind": "EvidencePack", "id": ep_id},
                 "for_run": {"kind": "Run", "id": ids["run_id"]},

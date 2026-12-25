@@ -10,12 +10,14 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from ..auth import Caller, require_actor
 from ..db.base import get_db
 from .artifact import ArtifactCreate
 from .constraint_snapshot import ConstraintSnapshotCreate
 from .context_packet import ContextPacketCreate
 from .doctrine_ref import DoctrineRefCreate
 from .issue import IssueCreate
+from .primitives import Actor
 from .repo import RepoCreate
 from .review_decision import ReviewDecisionCreate
 from .run import RunCreate, RunUpdate
@@ -44,6 +46,7 @@ router = APIRouter(prefix="/cwom", tags=["CWOM"])
 async def create_repo(
     repo: RepoCreate,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Create a new Repo."""
     service = RepoService(db)
@@ -56,7 +59,7 @@ async def create_repo(
             detail=f"Repo with slug '{repo.slug}' already exists",
         )
 
-    db_repo = service.create(repo)
+    db_repo = service.create(repo, actor_kind=caller.kind, actor_id=caller.identity)
     return {
         "status": "success",
         "repo": db_repo.to_dict(),
@@ -100,6 +103,7 @@ async def list_repos(
 async def create_issue(
     issue: IssueCreate,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Create a new Issue."""
     # Verify repo exists
@@ -112,7 +116,7 @@ async def create_issue(
         )
 
     service = IssueService(db)
-    db_issue = service.create(issue)
+    db_issue = service.create(issue, actor_kind=caller.kind, actor_id=caller.identity)
     return {
         "status": "success",
         "issue": db_issue.to_dict(),
@@ -162,10 +166,13 @@ async def update_issue_status(
     issue_id: str,
     status: str,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Update Issue status."""
     service = IssueService(db)
-    issue = service.update_status(issue_id, status)
+    issue = service.update_status(
+        issue_id, status, actor_kind=caller.kind, actor_id=caller.identity
+    )
 
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
@@ -185,6 +192,7 @@ async def update_issue_status(
 async def create_context_packet(
     packet: ContextPacketCreate,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Create a new ContextPacket.
 
@@ -200,10 +208,15 @@ async def create_context_packet(
         )
 
     service = ContextPacketService(db)
-    db_packet = service.create(packet)
+    db_packet = service.create(packet, actor_kind=caller.kind, actor_id=caller.identity)
 
     # Auto-link to the issue
-    issue_service.link_context_packet(packet.for_issue.id, db_packet.id)
+    issue_service.link_context_packet(
+        packet.for_issue.id,
+        db_packet.id,
+        actor_kind=caller.kind,
+        actor_id=caller.identity,
+    )
 
     return {
         "status": "success",
@@ -268,13 +281,16 @@ async def update_context_packet_blocked(packet_id: str) -> None:
 async def create_constraint_snapshot(
     snapshot: ConstraintSnapshotCreate,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Create a new ConstraintSnapshot.
 
     Note: ConstraintSnapshots are immutable. Once created, they cannot be modified.
     """
     service = ConstraintSnapshotService(db)
-    db_snapshot = service.create(snapshot)
+    db_snapshot = service.create(
+        snapshot, actor_kind=caller.kind, actor_id=caller.identity
+    )
     return {
         "status": "success",
         "constraint_snapshot": db_snapshot.to_dict(),
@@ -344,6 +360,7 @@ async def list_constraint_snapshots(
 async def create_doctrine_ref(
     doctrine: DoctrineRefCreate,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Create a new DoctrineRef."""
     service = DoctrineRefService(db)
@@ -359,7 +376,9 @@ async def create_doctrine_ref(
             ),
         )
 
-    db_doctrine = service.create(doctrine)
+    db_doctrine = service.create(
+        doctrine, actor_kind=caller.kind, actor_id=caller.identity
+    )
     return {
         "status": "success",
         "doctrine_ref": db_doctrine.to_dict(),
@@ -411,6 +430,7 @@ async def list_doctrine_refs(
 async def create_run(
     run: RunCreate,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Create a new Run."""
     # Verify issue exists
@@ -431,8 +451,16 @@ async def create_run(
             detail=f"Referenced Repo '{run.repo.id}' does not exist",
         )
 
+    # The caller executes the runs it creates; otherwise it could name someone
+    # else as executor and then review its own work
+    run.executor.actor = Actor(
+        actor_kind=caller.kind,
+        actor_id=caller.identity,
+        display=run.executor.actor.display,
+    )
+
     service = RunService(db)
-    db_run = service.create(run)
+    db_run = service.create(run, actor_kind=caller.kind, actor_id=caller.identity)
     return {
         "status": "success",
         "run": db_run.to_dict(),
@@ -482,10 +510,13 @@ async def update_run(
     run_id: str,
     update: RunUpdate,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Update a Run's mutable fields (status, outputs, telemetry, etc.)."""
     service = RunService(db)
-    run = service.update(run_id, update)
+    run = service.update(
+        run_id, update, actor_kind=caller.kind, actor_id=caller.identity
+    )
 
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
@@ -505,6 +536,7 @@ async def update_run(
 async def create_artifact(
     artifact: ArtifactCreate,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Create a new Artifact."""
     # Verify run exists
@@ -526,7 +558,9 @@ async def create_artifact(
         )
 
     service = ArtifactService(db)
-    db_artifact = service.create(artifact)
+    db_artifact = service.create(
+        artifact, actor_kind=caller.kind, actor_id=caller.identity
+    )
     return {
         "status": "success",
         "artifact": db_artifact.to_dict(),
@@ -688,6 +722,7 @@ async def list_evidence_packs_for_issue(
 async def create_review(
     review: ReviewDecisionCreate,
     db: Session = Depends(get_db),
+    caller: Caller = Depends(require_actor),
 ) -> Dict[str, Any]:
     """Submit a review decision for an EvidencePack.
 
@@ -697,13 +732,19 @@ async def create_review(
     """
     service = ReviewDecisionService(db)
 
+    # The reviewer is whoever holds the key, not whoever the body names
+    review_data = review.model_dump()
+    review_data["reviewer"] = {
+        "actor_kind": caller.kind,
+        "actor_id": caller.identity,
+        "display": review.reviewer.display,
+    }
+
     try:
         db_review = service.create(
-            review_data=review.model_dump(),
-            actor_kind=review.reviewer.actor_kind.value
-            if hasattr(review.reviewer.actor_kind, "value")
-            else str(review.reviewer.actor_kind),
-            actor_id=review.reviewer.actor_id,
+            review_data=review_data,
+            actor_kind=caller.kind,
+            actor_id=caller.identity,
         )
         return {
             "status": "success",

@@ -63,20 +63,20 @@ Responsibilities:
 - `list_new_files(workspace_path) -> list[Path]` — find untracked files
 
 Strategy:
-- First run for a repo: `git clone --bare` into a cache dir (`JCT_WORKSPACE_ROOT`)
+- First run for a repo: `git clone --bare` into a cache dir (`DCT_WORKSPACE_ROOT`)
 - Subsequent runs: `git worktree add` from the bare clone
 - Cleanup: `git worktree remove` after artifacts collected
 - Fallback: full clone if worktrees unavailable
 
 Config additions to `Settings`:
 ```python
-jct_workspace_root: str = Field(
-    default="/var/lib/jct/workspaces",
-    env="JCT_WORKSPACE_ROOT",
+dct_workspace_root: str = Field(
+    default="/var/lib/dct/workspaces",
+    env="DCT_WORKSPACE_ROOT",
 )
-jct_workspace_cleanup: bool = Field(
+dct_workspace_cleanup: bool = Field(
     default=True,
-    env="JCT_WORKSPACE_CLEANUP",
+    env="DCT_WORKSPACE_CLEANUP",
 )
 ```
 
@@ -285,7 +285,7 @@ Update `Prover` to recognize `changes.patch` as meaningful evidence:
 
 Add evidence item for token usage:
 - Record `total_tokens` and `cost_usd` from telemetry
-- Flag if cost exceeds a configurable threshold (`JCT_MAX_RUN_COST_USD`)
+- Flag if cost exceeds a configurable threshold (`DCT_MAX_RUN_COST_USD`)
 
 #### 4.3 Tests
 
@@ -321,11 +321,11 @@ This is the v1 upgrade noted in `prover.py` line ~290. Not in scope for initial 
 
 ```python
 # Claude Code Executor
-jct_workspace_root: str          # Workspace cache dir
-jct_workspace_cleanup: bool      # Auto-cleanup after run
-jct_claude_max_turns: int        # Default max turns (default: 20)
-jct_claude_model: str            # Model override (optional)
-jct_max_run_cost_usd: float      # Cost ceiling per run (default: 1.00)
+dct_workspace_root: str          # Workspace cache dir
+dct_workspace_cleanup: bool      # Auto-cleanup after run
+dct_claude_max_turns: int        # Default max turns (default: 20)
+dct_claude_model: str            # Model override (optional)
+dct_max_run_cost_usd: float      # Cost ceiling per run (default: 1.00)
 ```
 
 #### 6.2 CLI update
@@ -335,8 +335,8 @@ jct_max_run_cost_usd: float      # Cost ceiling per run (default: 1.00)
 python -m devops_control_tower.worker --executor claude_code
 
 # With custom settings
-JCT_WORKSPACE_ROOT=/tmp/jct-work \
-JCT_CLAUDE_MAX_TURNS=10 \
+DCT_WORKSPACE_ROOT=/tmp/dct-work \
+DCT_CLAUDE_MAX_TURNS=10 \
 python -m devops_control_tower.worker --executor claude_code
 ```
 
@@ -392,7 +392,7 @@ Update `CLAUDE.md` with:
 |------|--------|
 | `devops_control_tower/worker/executor.py` | Add `claude_code` to `get_executor()` factory |
 | `devops_control_tower/worker/prover.py` | Diff-aware checks, cost evidence |
-| `devops_control_tower/config.py` | New `jct_workspace_*`, `jct_claude_*`, `jct_max_run_cost_usd` fields |
+| `devops_control_tower/config.py` | New `dct_workspace_*`, `dct_claude_*`, `dct_max_run_cost_usd` fields |
 | `devops_control_tower/worker/__main__.py` | Document `--executor claude_code` in help text |
 | `CLAUDE.md` | New executor docs, config vars |
 
@@ -404,7 +404,7 @@ Update `CLAUDE.md` with:
 |------|--------|------------|
 | Claude Code CLI interface changes | Executor breaks | Pin to known CLI version; parse defensively |
 | API key leaked to subprocess | Security breach | Explicit env sanitization; never inherit full env |
-| Runaway token costs | Budget overrun | `jct_max_run_cost_usd` ceiling; kill on threshold |
+| Runaway token costs | Budget overrun | `dct_max_run_cost_usd` ceiling; kill on threshold |
 | Workspace disk exhaustion | Worker crashes | Cleanup on success AND failure; configurable root |
 | Claude modifies files outside scope | Unexpected side effects | `--allowedTools` restriction; post-execution scope check in prover |
 | Subprocess hangs past timeout | Worker stalls | `subprocess.timeout` with hard kill; worker-level watchdog |

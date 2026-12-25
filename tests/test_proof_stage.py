@@ -116,7 +116,7 @@ def _reject(backend, run_id):
 
 
 def _evidence_dirs(run_id):
-    root = Path(config.settings.jct_trace_root.removeprefix("file://")) / run_id
+    root = Path(config.settings.dct_trace_root.removeprefix("file://")) / run_id
     ev = root / "evidence"
     return sorted(p.name for p in ev.iterdir() if p.is_dir()) if ev.exists() else []
 
@@ -166,7 +166,7 @@ def test_r1_rejection_after_overlapping_stage_stands(backend, monkeypatch):
     owns the stage, so nothing can be reviewed until A commits. The human
     rejection that follows is final: later recovery and replays change
     nothing."""
-    monkeypatch.setattr(config.settings, "jct_review_auto_approve", False)
+    monkeypatch.setattr(config.settings, "dct_review_auto_approve", False)
     tid, c = _claimed(backend)
     real = pipeline_module.run_prove
     seen = {}
@@ -200,7 +200,7 @@ def test_r1_stale_entrant_resumed_after_human_rejection(backend, monkeypatch, st
     old snapshot of the pending run. Meanwhile another recovery proves and a
     human rejects. The stale entrant resumes, finds the stage done and
     returns the committed outcome without proving or applying policy."""
-    monkeypatch.setattr(config.settings, "jct_review_auto_approve", False)
+    monkeypatch.setattr(config.settings, "dct_review_auto_approve", False)
     real = pipeline_module.acquire_proof_stage
     calls = []
 
@@ -377,13 +377,13 @@ from sqlalchemy.orm import sessionmaker
 from devops_control_tower import mcp, config
 from devops_control_tower.worker import pipeline
 mcp._get_db = sessionmaker(bind=create_engine(sys.argv[1]), autoflush=False)
-config.settings.jct_actor_id = 'exec-A@test'
-config.settings.jct_trace_root = sys.argv[4]
+config.settings.dct_actor_id = 'exec-A@test'
+config.settings.dct_trace_root = sys.argv[4]
 def pause(*a, **k):
     print('READY', flush=True)
     time.sleep(60)
 pipeline.complete_proof = pause
-mcp.jct_complete_task(task_id=sys.argv[2], success=True, summary='accepted',
+mcp.dct_complete_task(task_id=sys.argv[2], success=True, summary='accepted',
                       claim_generation=int(sys.argv[3]))
 """
     _kill_when_ready(
@@ -392,7 +392,7 @@ mcp.jct_complete_task(task_id=sys.argv[2], success=True, summary='accepted',
             _url(backend),
             tid,
             c["claim_generation"],
-            config.settings.jct_trace_root,
+            config.settings.dct_trace_root,
         )
     )
     assert _task(backend, tid).status == "completed"

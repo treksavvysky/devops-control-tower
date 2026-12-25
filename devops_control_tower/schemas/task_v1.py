@@ -51,10 +51,10 @@ class Constraints(BaseModel):
 
 class TaskCreateLegacyV1(BaseModel):
     """
-    JCT V1 Task Specification.
+    DCT V1 Task Specification.
 
     This is the legacy compatibility intake model for creating tasks in
-    Jules Control Tower.
+    DevOps Control Tower.
     See docs/specs/task-spec-v1.md for full documentation.
 
     Compatibility Layer (temporary, will be removed in V2):
@@ -160,7 +160,7 @@ class TargetV1(BaseModel):
 
 class TaskCreateV1(BaseModel):
     """
-    JCT V1 Task Specification (Canonical).
+    DCT V1 Task Specification (Canonical).
     This is the schema new clients should submit.
     """
 

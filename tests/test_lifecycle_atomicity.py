@@ -35,6 +35,7 @@ from devops_control_tower.db.cwom_models import (
 from devops_control_tower.db.models import ArtifactModel, JobModel, TaskModel
 from devops_control_tower.lifecycle import LifecycleError
 from devops_control_tower.worker.leases import process_expired_leases, resolve_held_task
+from tests.conftest import TEST_IDENTITY, auth_as
 from tests.test_lease_fencing import (  # noqa: F401  (fixtures)
     _as,
     _enqueue,
@@ -62,7 +63,7 @@ def _requeue(b, tid):
 def _complete(tid, gen, actor="exec-A@test", success=True, summary="ok"):
     return _as(
         actor,
-        mcp_module.jct_complete_task,
+        mcp_module.dct_complete_task,
         task_id=tid,
         success=success,
         summary=summary,
@@ -73,7 +74,7 @@ def _complete(tid, gen, actor="exec-A@test", success=True, summary="ok"):
 def _report(tid, gen, title="report", content="ok"):
     return _as(
         "exec-A@test",
-        mcp_module.jct_report_artifact,
+        mcp_module.dct_report_artifact,
         task_id=tid,
         title=title,
         artifact_type="doc",
@@ -297,14 +298,14 @@ def test_c3_omitted_token_never_adopts_newest_claim(backend):
     for call in (
         lambda: _as(
             "exec-A@test",
-            mcp_module.jct_complete_task,
+            mcp_module.dct_complete_task,
             task_id=tid,
             success=True,
             summary="delayed",
         ),
         lambda: _as(
             "exec-A@test",
-            mcp_module.jct_report_artifact,
+            mcp_module.dct_report_artifact,
             task_id=tid,
             title="delayed",
             artifact_type="doc",
@@ -531,7 +532,7 @@ def test_c5_legacy_worker_result_is_atomic(backend):
 def _manual_review(monkeypatch, metadata=None):
     from devops_control_tower import config as cfg_mod
 
-    monkeypatch.setattr(cfg_mod.settings, "jct_review_auto_approve", False)
+    monkeypatch.setattr(cfg_mod.settings, "dct_review_auto_approve", False)
     tid = _enqueue(budget=300, metadata=metadata)
     c = _mcp_claim(tid)
     assert _report(tid, c["claim_generation"])["success"]
@@ -593,7 +594,7 @@ def test_c6_rest_review_refuses_cross_issue(backend, monkeypatch):
     previous = app.dependency_overrides.get(get_db)
     app.dependency_overrides[get_db] = _db
     try:
-        with TestClient(app) as c:
+        with TestClient(app, headers=auth_as(TEST_IDENTITY)) as c:
             r = c.post(
                 "/cwom/reviews",
                 json={

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from devops_control_tower import __version__
 
-from .auth import verify_api_key
+from .auth import AuthMiddleware, Caller, require_actor, warn_if_no_keys
 from .config import get_settings
 from .core.enhanced_orchestrator import EnhancedOrchestrator
 from .cwom.routes import router as cwom_router
@@ -29,7 +29,7 @@ from .db.services import EventService, TaskService, WorkflowService
 from .gpt_openapi import build_gpt_openapi_spec
 from .policy import PolicyError
 from .policy import evaluate as evaluate_policy
-from .schemas.task_v1 import TaskCreateLegacyV1, TaskCreateV1
+from .schemas.task_v1 import RequestedBy, TaskCreateLegacyV1, TaskCreateV1
 
 # Initialize structured logging
 logger = structlog.get_logger()
@@ -45,6 +45,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager."""
     # Startup
     logger.info("Starting DevOps Control Tower")
+    warn_if_no_keys()
 
     try:
         # Initialize database
@@ -82,6 +83,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Added before CORS, so it runs inside it: preflight requests carry no key.
+app.add_middleware(AuthMiddleware)
+
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
@@ -99,49 +103,6 @@ app.include_router(cwom_router)
 
 # Imported after the app is assembled (mcp imports app-level modules).
 from .mcp import server as mcp_server  # noqa: E402
-
-
-class McpAuthMiddleware:
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            from starlette.requests import Request
-            from starlette.responses import JSONResponse
-
-            from devops_control_tower.config import get_settings
-
-            request = Request(scope, receive)
-            path = request.url.path
-
-            is_mcp = path.startswith("/mcp")
-            is_message_with_session = path.startswith(
-                "/mcp/messages"
-            ) and request.query_params.get("session_id")
-
-            if is_mcp and not is_message_with_session:
-                settings = get_settings()
-                if settings.jct_api_key:
-                    auth_header = request.headers.get("authorization")
-                    token = None
-                    if auth_header and auth_header.startswith("Bearer "):
-                        token = auth_header[7:]
-                    if not token:
-                        token = request.query_params.get("api_key")
-
-                    if token != settings.jct_api_key:
-                        response = JSONResponse(
-                            status_code=401,
-                            content={"detail": "Invalid or missing API key"},
-                        )
-                        await response(scope, receive, send)
-                        return
-
-        await self.app(scope, receive, send)
-
-
-app.add_middleware(McpAuthMiddleware)
 
 # Mount MCP SSE Server
 app.mount("/mcp", mcp_server.sse_app())
@@ -264,7 +225,7 @@ async def get_agent(agent_name: str) -> Dict[str, Any]:
     }
 
 
-@app.post("/agents/{agent_name}/start")
+@app.post("/agents/{agent_name}/start", dependencies=[Depends(require_actor)])
 async def start_agent(agent_name: str) -> Dict[str, str]:
     """Start a specific agent."""
     if not orchestrator or agent_name not in orchestrator.agents:
@@ -278,7 +239,7 @@ async def start_agent(agent_name: str) -> Dict[str, str]:
         raise HTTPException(status_code=500, detail=f"Failed to start agent: {str(e)}")
 
 
-@app.post("/agents/{agent_name}/stop")
+@app.post("/agents/{agent_name}/stop", dependencies=[Depends(require_actor)])
 async def stop_agent(agent_name: str) -> Dict[str, str]:
     """Stop a specific agent."""
     if not orchestrator or agent_name not in orchestrator.agents:
@@ -327,7 +288,7 @@ async def get_event(event_id: str, db: Session = Depends(get_db)) -> Dict[str, A
     return event.to_dict()
 
 
-@app.post("/events")
+@app.post("/events", dependencies=[Depends(require_actor)])
 async def create_event(
     event_type: str,
     source: str,
@@ -365,7 +326,7 @@ async def create_event(
         raise HTTPException(status_code=500, detail=f"Failed to create event: {str(e)}")
 
 
-# Task Management Endpoints (JCT V1 Task Spec)
+# Task Management Endpoints (DCT V1 Task Spec)
 @app.post(
     "/tasks/enqueue",
     operation_id="enqueueTask",
@@ -377,12 +338,12 @@ async def enqueue_task(
     create_cwom: bool = True,
     x_trace_id: Optional[str] = Header(None, alias="X-Trace-Id"),
     db: Session = Depends(get_db),
-    _api_key: Optional[str] = Depends(verify_api_key),
+    caller: Caller = Depends(require_actor),
 ):
     """
     Enqueue a task for execution.
 
-    This endpoint implements the JCT V1 Task Spec. It creates a database row
+    This endpoint implements the DCT V1 Task Spec. It creates a database row
     for the task and queues it for processing by a worker.
 
     Sprint-0 Trace ID:
@@ -424,6 +385,12 @@ async def enqueue_task(
             )
         else:
             canonical_task = task_spec
+        # The key says who is asking, not the body (DEVOPS-CON-5)
+        canonical_task.requested_by = RequestedBy(
+            kind=caller.kind,
+            id=caller.identity,
+            label=canonical_task.requested_by.label,
+        )
         normalized_task = evaluate_policy(canonical_task)
     except PolicyError as e:
         logger.warning(
@@ -564,7 +531,6 @@ async def list_tasks(
     limit: int = 100,
     offset: int = 0,
     db: Session = Depends(get_db),
-    _api_key: Optional[str] = Depends(verify_api_key),
 ) -> List[Dict[str, Any]]:
     """List tasks with optional filtering."""
     task_service = TaskService(db)
@@ -589,7 +555,6 @@ async def list_tasks(
 async def get_task(
     task_id: str,
     db: Session = Depends(get_db),
-    _api_key: Optional[str] = Depends(verify_api_key),
 ) -> Dict[str, Any]:
     """Get a specific task by ID."""
     task_service = TaskService(db)
@@ -601,7 +566,7 @@ async def get_task(
     return task.to_dict()
 
 
-@app.patch("/tasks/{task_id}/status")
+@app.patch("/tasks/{task_id}/status", dependencies=[Depends(require_actor)])
 async def update_task_status(
     task_id: str,
     status: str,
@@ -615,7 +580,7 @@ async def update_task_status(
 
     Lifecycle transitions (claim, finish, hold, resolve) are refused here with
     409. They go through the lifecycle module with ownership, claim generation
-    and lease checks (DEVOPS-CON-11). Authentication is DEVOPS-CON-5.
+    and lease checks (DEVOPS-CON-11).
     """
     from .lifecycle import LifecycleError
 
@@ -667,7 +632,7 @@ async def get_workflow(
 
 
 # Quick Actions and Testing Endpoints
-@app.post("/test/infrastructure-alert")
+@app.post("/test/infrastructure-alert", dependencies=[Depends(require_actor)])
 async def create_test_infrastructure_alert() -> Dict[str, str]:
     """Create a test infrastructure alert for testing purposes."""
     if not orchestrator:

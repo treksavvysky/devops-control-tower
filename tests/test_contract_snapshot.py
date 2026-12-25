@@ -1,5 +1,5 @@
 """
-Contract snapshot test for JCT V1 Task Specification.
+Contract snapshot test for DCT V1 Task Specification.
 
 This test asserts that the TaskCreateLegacyV1 Pydantic model contains all
 canonical fields.

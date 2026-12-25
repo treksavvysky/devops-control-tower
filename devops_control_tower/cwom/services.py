@@ -50,6 +50,9 @@ def run_executor_id(run: Any) -> Optional[str]:
     executor = getattr(run, "executor", None)
     if isinstance(executor, dict):
         worker_id = executor.get("worker_id") or executor.get("actor_id")
+        if not worker_id and isinstance(executor.get("actor"), dict):
+            # Runs created over REST nest the actor
+            worker_id = executor["actor"].get("actor_id")
         return str(worker_id) if worker_id else None
     return None
 

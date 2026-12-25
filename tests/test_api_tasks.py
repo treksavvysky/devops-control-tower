@@ -10,9 +10,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from devops_control_tower.api import app
+from tests.conftest import TEST_IDENTITY, auth_as
 
 # Use a module-level client - DB is configured in conftest.py
-client = TestClient(app)
+client = TestClient(app, headers=auth_as(TEST_IDENTITY))
 
 
 def make_valid_task_payload(**overrides) -> dict:
@@ -226,11 +227,10 @@ class TestEnqueueAllOperations:
 
 
 class TestEnqueueAllRequesterKinds:
-    """Test that all valid requester kinds are accepted."""
+    """The schema accepts every requester kind; the API key decides what's recorded."""
 
     @pytest.mark.parametrize("kind", ["human", "agent", "system"])
     def test_accepts_all_valid_requester_kinds(self, kind):
-        """All defined requester kinds should be accepted."""
         payload = make_valid_task_payload(
             idempotency_key=f"test-requester-{kind}",
             requested_by={"kind": kind, "id": f"test-{kind}", "label": f"Test {kind}"},
@@ -238,8 +238,10 @@ class TestEnqueueAllRequesterKinds:
         response = client.post("/tasks/enqueue", json=payload)
 
         assert response.status_code == 201
-        data = response.json()
-        assert data["task"]["requested_by"]["kind"] == kind
+        requested_by = response.json()["task"]["requested_by"]
+        assert requested_by["kind"] == "agent"
+        assert requested_by["id"] == TEST_IDENTITY
+        assert requested_by["label"] == f"Test {kind}"
 
 
 class TestEnqueuePersistence:

@@ -10,7 +10,7 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://devops:devops@postgres:5432/devops_control_tower}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
-      - JCT_ALLOWED_REPO_PREFIXES=${JCT_ALLOWED_REPO_PREFIXES:-}
+      - DCT_ALLOWED_REPO_PREFIXES=${DCT_ALLOWED_REPO_PREFIXES:-${JCT_ALLOWED_REPO_PREFIXES:-}}
     volumes:
       - ./config:/app/config
       - ./logs:/app/logs
@@ -31,13 +31,13 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://devops:devops@postgres:5432/devops_control_tower}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
-      - JCT_ALLOWED_REPO_PREFIXES=${JCT_ALLOWED_REPO_PREFIXES:-}
-      - JCT_TRACE_ROOT=${JCT_TRACE_ROOT:-file:///var/lib/jct/runs}
-      - JCT_REVIEW_AUTO_APPROVE=${JCT_REVIEW_AUTO_APPROVE:-false}
+      - DCT_ALLOWED_REPO_PREFIXES=${DCT_ALLOWED_REPO_PREFIXES:-${JCT_ALLOWED_REPO_PREFIXES:-}}
+      - DCT_TRACE_ROOT=${DCT_TRACE_ROOT:-${JCT_TRACE_ROOT:-file:///var/lib/dct/runs}}
+      - DCT_REVIEW_AUTO_APPROVE=${DCT_REVIEW_AUTO_APPROVE:-${JCT_REVIEW_AUTO_APPROVE:-false}}
     volumes:
       - ./config:/app/config
       - ./logs:/app/logs
-      - trace_data:/var/lib/jct/runs
+      - trace_data:/var/lib/dct/runs
     depends_on:
       postgres:
         condition: service_healthy

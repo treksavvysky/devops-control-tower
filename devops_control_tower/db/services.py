@@ -289,7 +289,7 @@ class AgentService:
 
 
 class TaskService:
-    """Service for managing tasks in the database (JCT V1 Task Spec)."""
+    """Service for managing tasks in the database (DCT V1 Task Spec)."""
 
     def __init__(self, db: Session):
         self.db = db

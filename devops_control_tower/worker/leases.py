@@ -31,7 +31,7 @@ issue), the issue and the audit entries commit together (review C1).
 Operator authorization: :func:`resolve_held_task` records the operator ID it
 is given but does not *verify* it. Anyone who can run ``dct-held`` against the
 DCT database (including an agent with a shell on that host) can resolve a
-hold. Operator authentication is DEVOPS-CON-5.
+hold: API keys (auth.py) protect the REST and MCP routes, not this command.
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ def _as_utc(value: datetime) -> datetime:
 def lease_expiry(time_budget_seconds: int, now: Optional[datetime] = None) -> datetime:
     """Lease deadline: time budget plus the configured grace period."""
     now = now or datetime.now(timezone.utc)
-    grace = get_settings().jct_lease_grace_seconds
+    grace = get_settings().dct_lease_grace_seconds
     return now + timedelta(seconds=int(time_budget_seconds or 0) + grace)
 
 

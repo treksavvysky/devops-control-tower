@@ -1,5 +1,5 @@
 """
-Generate a ChatGPT-compatible OpenAPI spec for the JCT task endpoints.
+Generate a ChatGPT-compatible OpenAPI spec for the DCT task endpoints.
 
 Filters the full app schema down to only the 3 task operations, sets the
 configurable server URL, adds bearer auth, and enforces ChatGPT description
@@ -35,11 +35,11 @@ def build_gpt_openapi_spec(
 
     Args:
         app: The FastAPI application instance.
-        server_url_override: If provided, overrides JCT_API_BASE_URL as the
+        server_url_override: If provided, overrides DCT_API_BASE_URL as the
             server URL in the spec. Useful via ``?server=https://...`` query param.
     """
     settings = get_settings()
-    server_url = server_url_override or settings.jct_api_base_url
+    server_url = server_url_override or settings.dct_api_base_url
 
     # Deep copy so we don't mutate the cached spec
     full_spec = copy.deepcopy(app.openapi())

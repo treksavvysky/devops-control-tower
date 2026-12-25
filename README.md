@@ -26,7 +26,7 @@ Once the spine is proven, the rest of the tower (observability, multi-agent work
 ├─────────────────────────────────────────────────────────────┤
 │  🎛️  FastAPI REST API (/tasks/enqueue, /tasks/{id})         │
 ├─────────────────────────────────────────────────────────────┤
-│  🤖  JCT Worker Loop (Atomic Claims, Trace Folders)         │
+│  🤖  DCT Worker Loop (Atomic Claims, Trace Folders)         │
 ├─────────────────────────────────────────────────────────────┤
 │  🔗  Canonical Work Object Model (CWOM) v0.1                │
 │     ├── Repo, Issue, ContextPacket, ConstraintSnapshot, DR  │
@@ -46,12 +46,12 @@ Once the spine is proven, the rest of the tower (observability, multi-agent work
 
 ### 🤖 Worker Loop (Sprint-0)
 - **Atomic Claiming**: Uses optimistic locking to prevent double-claiming by concurrent workers.
-- **Trace Storage**: Writes structured manifests, execution logs, and output artifacts under `/var/lib/jct/runs/{run_id}/` (configurable URI).
+- **Trace Storage**: Writes structured manifests, execution logs, and output artifacts under `/var/lib/dct/runs/{run_id}/` (configurable URI).
 - **Prover & Review Gate**: Evaluates execution outputs against acceptance criteria to generate an `EvidencePack` and trigger auto-approval or manual `ReviewDecision`.
 
-### 🔗 JCT MCP Server
+### 🔗 DCT MCP Server
 - **Claude Code Integration**: Exposes 12 lifecycle, creation, observation, and review tools directly to Claude Code.
-- **Agent Executions**: Lets agents list, claim, work, and complete JCT tasks natively.
+- **Agent Executions**: Lets agents list, claim, work, and complete DCT tasks natively.
 
 ### 📊 Audit Log
 - **Event Sourcing**: Automatically captures `created`, `updated`, `status_changed`, `linked`, and `unlinked` events for all CWOM objects with before/after state snapshots.
@@ -87,7 +87,7 @@ devops-control-tower/
 │   │   └── migrations/            # Unified Alembic migration chain
 │   ├── policy/                    # Policy gate logic (allowed operations/repos)
 │   ├── mcp.py                     # FastMCP server for Claude Code
-│   └── worker/                    # JCT Worker loop
+│   └── worker/                    # DCT Worker loop
 │       ├── loop.py                # Poll, claim, and dispatch loop
 │       ├── executor.py            # Execution drivers (StubExecutor)
 │       └── pipeline.py            # Shared prove + review logic
@@ -133,7 +133,7 @@ alembic upgrade head
    ```bash
    python3 -m devops_control_tower.main
    ```
-   The API will be available at `http://localhost:8000`. Exposes `/health`, `/tasks`, and `/cwom` endpoints.
+   The API will be available at `http://localhost:8000`. Exposes `/health`, `/tasks`, and `/cwom` endpoints. All but `/health` need a key: set `DCT_AGENT_KEYS` (see `.env.example`).
 
 2. **Start the Worker**:
    ```bash
@@ -145,7 +145,7 @@ alembic upgrade head
    ```bash
    python3 -m devops_control_tower.mcp
    # Or using the command entrypoint
-   jct-mcp
+   dct-mcp
    ```
 
 ### Running Tests & Verification

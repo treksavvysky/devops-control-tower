@@ -5,6 +5,7 @@ conflicts from multiple modules overriding app.dependency_overrides.
 """
 
 import asyncio
+import json
 import os
 from typing import Generator
 
@@ -16,10 +17,24 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 # Set test environment variables BEFORE importing application code
-os.environ["JCT_ALLOWED_REPO_PREFIXES"] = "testorg/"
+os.environ["DCT_ALLOWED_REPO_PREFIXES"] = "testorg/"
 # MCP executor identity for tests (DEVOPS-CON-3); tests that need another
 # identity patch config.settings.
-os.environ.setdefault("JCT_ACTOR_ID", "test-executor@pytest")
+os.environ.setdefault("DCT_ACTOR_ID", "test-executor@pytest")
+# API keys (DEVOPS-CON-5). `client` calls as TEST_IDENTITY.
+TEST_IDENTITY = "Tester@pytest"
+TEST_KEYS = {
+    TEST_IDENTITY: "test-key-for-tester",
+    "Reviewer@pytest": "test-key-for-reviewer",
+    "human/george": "test-key-for-george",
+}
+os.environ["DCT_AGENT_KEYS"] = json.dumps(TEST_KEYS)
+
+
+def auth_as(identity: str) -> dict:
+    """Request headers that authenticate as ``identity``."""
+    return {"Authorization": f"Bearer {TEST_KEYS[identity]}"}
+
 
 # App imports must follow the environment setup above.
 from devops_control_tower.core.orchestrator import Orchestrator  # noqa: E402
@@ -112,7 +127,7 @@ def client(setup_test_database) -> Generator[TestClient, None, None]:
 
     The client uses the shared test database via dependency override.
     """
-    with TestClient(app) as c:
+    with TestClient(app, headers=auth_as(TEST_IDENTITY)) as c:
         yield c
 
 
