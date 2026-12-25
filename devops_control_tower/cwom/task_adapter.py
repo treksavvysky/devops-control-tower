@@ -260,7 +260,7 @@ def task_to_cwom(
     context_packet = context_service.create(context_create, **audit_as)
 
     # Link context packet to issue
-    issue_service.link_context_packet(issue.id, context_packet.id)
+    issue_service.link_context_packet(issue.id, context_packet.id, **audit_as)
 
     return CWOMObjects(
         repo=repo,
