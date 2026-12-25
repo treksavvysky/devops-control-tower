@@ -29,7 +29,7 @@ def _available() -> bool:
 pytestmark = pytest.mark.skipif(
     not _available(), reason="needs bubblewrap and a systemd user session"
 )
-SMALL = Envelope(wall_clock_s=20, memory_mb=128, workspace_mb=32, pids=32)
+SMALL = Envelope(wall_clock_s=20, memory_mb=128, workspace_mb=32, tmp_mb=32, pids=32)
 
 
 @pytest.fixture
@@ -104,8 +104,9 @@ def test_memory_limit(source):
     assert result.termination_confirmed
 
 
-def test_workspace_limit(source):
-    code = "f = open('big', 'wb')\nfor _ in range(64): f.write(bytes(1024 * 1024))"
+@pytest.mark.parametrize("path", ["big", "/tmp/big"])
+def test_disk_limits(source, path):
+    code = f"f = open({path!r}, 'wb')\nfor _ in range(64): f.write(bytes(1024 * 1024))"
     result = python(source, code)
     assert result.exit_code == 1 and "No space left" in result.log
 

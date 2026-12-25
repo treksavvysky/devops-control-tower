@@ -37,8 +37,9 @@ class SandboxRefused(RuntimeError):
 @dataclass(frozen=True)
 class Envelope:
     wall_clock_s: int = 300
-    memory_mb: int = 1024  # includes the workspace, which lives in memory
+    memory_mb: int = 1024  # includes /workspace and /tmp, which live in memory
     workspace_mb: int = 256
+    tmp_mb: int = 128
     pids: int = 128
     cpus: float = 1.0
     max_output_bytes: int = 2 * MB  # each: stdout+stderr, collected files
@@ -99,7 +100,8 @@ os.execvp(argv[0], argv)
 # send back the requested files.
 _INIT = r"""
 import json, os, shutil, socket, subprocess, sys, tarfile
-fd, out, workspace_max = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+fd, out = int(sys.argv[1]), int(sys.argv[2])
+sizes = json.loads(sys.argv[3])
 collect, argv = json.loads(sys.argv[4]), sys.argv[5:]
 os.set_inheritable(fd, False); os.set_inheritable(out, False)
 status = dict(l.split(":\t", 1) for l in open("/proc/self/status").read().splitlines()
@@ -110,7 +112,9 @@ def writable(path):
         return True
     except OSError:
         return False
-disk = os.statvfs("/workspace")
+def size(path):
+    disk = os.statvfs(path)
+    return disk.f_blocks * disk.f_frsize
 checks = {
     "non_root": os.getuid() != 0,
     "no_capabilities": all(int(status[c], 16) == 0
@@ -118,7 +122,7 @@ checks = {
     "no_new_privileges": status["NoNewPrivs"].strip() == "1",
     "system_read_only": not any(writable(p) for p in ("/", "/usr", "/etc", "/src")),
     "no_network": [n for _, n in socket.if_nameindex()] == ["lo"],
-    "workspace_limited": disk.f_blocks * disk.f_frsize <= workspace_max,
+    "disk_limited": all(size(path) <= most for path, most in sizes.items()),
 }
 os.write(fd, (json.dumps(checks) + "\n").encode())
 if not all(checks.values()):
@@ -207,7 +211,7 @@ def run(
     with tempfile.TemporaryDirectory(prefix="dct-pilot-") as tmp:
         passwd = Path(tmp, "passwd")
         passwd.write_text("agent:x:65534:65534:agent:/workspace:/bin/sh\n")
-        workspace = envelope.workspace_mb * MB
+        sizes = {"/workspace": envelope.workspace_mb * MB, "/tmp": envelope.tmp_mb * MB}
         # fmt: off
         bwrap = [
             "bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
@@ -220,8 +224,8 @@ def run(
             "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
             "--ro-bind", str(passwd), "/etc/passwd",
             "--proc", "/proc", "--dev", "/dev",
-            "--size", str(16 * MB), "--tmpfs", "/tmp",
-            "--size", str(workspace), "--tmpfs", "/workspace",
+            "--size", str(sizes["/tmp"]), "--tmpfs", "/tmp",
+            "--size", str(sizes["/workspace"]), "--tmpfs", "/workspace",
             "--ro-bind", str(source), "/src",
         ]
         # fmt: on
@@ -231,7 +235,8 @@ def run(
             bwrap += ["--setenv", name, value]
         bwrap += ["--remount-ro", "/", "--chdir", "/workspace", "--"]
         bwrap += ["/usr/bin/python3", "-I", "-c", _INIT]
-        bwrap += [str(status_w), str(out_w), str(workspace), json.dumps(list(collect))]
+        bwrap += [str(status_w), str(out_w), json.dumps(sizes)]
+        bwrap += [json.dumps(list(collect))]
         bwrap += argv
 
         scope = ["systemd-run", "--user", "--scope", "-q", "--collect", "--unit", unit]
