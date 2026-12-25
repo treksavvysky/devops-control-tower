@@ -11,13 +11,14 @@ RUN apt-get update && apt-get install -y \
 
 # 1) Copy metadata + code
 COPY pyproject.toml README.md ./
+COPY constraints ./constraints
 COPY devops_control_tower ./devops_control_tower
 # Migrations live inside devops_control_tower/db/migrations/ (already copied above)
 COPY alembic.ini ./
-# 2) Install the package
-RUN pip install --no-cache-dir -e .
+# 2) Install the package with the versions CI tests (DEVOPS-CON-9)
+RUN pip install --no-cache-dir -c constraints/ci-py312.txt -e .
 # or, if you don't need editable inside Docker:
-# RUN pip install --no-cache-dir .
+# RUN pip install --no-cache-dir -c constraints/ci-py312.txt .
 
 # Copy entrypoint script and make executable BEFORE switching user
 COPY docker-entrypoint.sh /docker-entrypoint.sh

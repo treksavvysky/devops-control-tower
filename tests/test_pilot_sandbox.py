@@ -1,5 +1,6 @@
 """The pilot's container holds, tested by trying to break it (DEVOPS-CON-12)."""
 
+import errno
 import os
 import shutil
 import subprocess
@@ -176,3 +177,21 @@ def test_refuses_when_isolation_is_not_in_effect(source, monkeypatch):
     monkeypatch.setattr(sandbox.subprocess, "Popen", shared_network)
     with pytest.raises(SandboxRefused, match="no_network"):
         python(source, "print('RAN')")
+
+
+@pytest.mark.parametrize("code", [errno.ENOENT, errno.ENODEV])
+def test_a_removed_cgroup_counts_as_gone(monkeypatch, code):
+    def read_text(self):
+        raise OSError(code, "removed")
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert sandbox._gone("/sys/fs/cgroup/any")
+
+
+def test_an_unreadable_cgroup_does_not_count_as_gone(monkeypatch):
+    def read_text(self):
+        raise PermissionError(errno.EACCES, "no")
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    with pytest.raises(PermissionError):
+        sandbox._gone("/sys/fs/cgroup/any")

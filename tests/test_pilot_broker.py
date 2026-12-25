@@ -105,6 +105,12 @@ def test_other_requests_never_leave(broker, model, method, path):
     assert model[0] == [] and broker.refused
 
 
+@pytest.mark.parametrize("method,path", [("GET", "/v1/models"), ("POST", "/v1/files")])
+def test_a_refused_client_can_finish_sending(broker, method, path):
+    # Bigger than the socket buffer: the broker has to read it all
+    assert send(broker, b"x" * 4_000_000, path, method)[0] == 403
+
+
 @pytest.mark.parametrize(
     "extra",
     [

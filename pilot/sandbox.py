@@ -13,6 +13,7 @@ Not covered: no seccomp filter, and the host's /usr is visible (read-only).
 """
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -208,8 +209,11 @@ def _gone(cgroup: str) -> bool:
     """No process of the sandbox exists any more."""
     try:
         events = Path(cgroup, "cgroup.events").read_text()
-    except FileNotFoundError:
-        return True
+    except OSError as exc:
+        # ENODEV: the cgroup was removed between opening the file and reading it
+        if exc.errno in (errno.ENOENT, errno.ENODEV):
+            return True
+        raise
     return "populated 0" in events
 
 
