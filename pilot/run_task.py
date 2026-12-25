@@ -10,6 +10,9 @@ never starts containers, and neither key nor claim ever enters the sandbox.
 The task says what to run in ``inputs.launch``::
 
     {"argv": ["python3", "check.py"], "collect": ["report.md"], "env": {}}
+
+or, for an AI agent, gives it a prompt in ``inputs.prompt``. That needs
+``--model-token-file``: the token goes to the broker, never into the container.
 """
 from __future__ import annotations
 
@@ -17,19 +20,92 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-from dataclasses import asdict
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 
 sys.path.insert(0, str(Path(__file__).parent))
 import sandbox  # noqa: E402
+from broker import Broker  # noqa: E402
+
+
+@dataclass(frozen=True)
+class ClaudeCode:
+    """Claude Code, headless and read-only in intent: no editing tools.
+
+    What keeps it contained is the sandbox, not this list of tools.
+    """
+
+    binary: Path
+    token: str
+    model: str
+    max_calls: int = 100
+
+    PORT = 8080
+    TOOLS = "Read,Grep,Glob,Bash"
+
+    def argv(self, prompt: str) -> List[str]:
+        # fmt: off
+        return [
+            str(self.binary), "-p", prompt, "--output-format", "json",
+            "--model", self.model, "--tools", self.TOOLS,
+            "--allowedTools", self.TOOLS, "--strict-mcp-config",
+            "--setting-sources", "", "--no-session-persistence",
+        ]
+        # fmt: on
+
+    def env(self) -> Dict[str, str]:
+        return {
+            "HOME": "/tmp/home",
+            "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{self.PORT}",
+            "CLAUDE_CODE_OAUTH_TOKEN": "placeholder-the-broker-has-the-real-one",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        }
+
+    def run(self, prompt: str, source: Path, wall_clock_s: int) -> sandbox.Result:
+        envelope = sandbox.Envelope(
+            wall_clock_s=wall_clock_s, memory_mb=4096, tmp_mb=256, pids=256, cpus=2
+        )
+        with tempfile.TemporaryDirectory(prefix="dct-broker-") as tmp:
+            path = Path(tmp, "model.sock")
+            with Broker(path, self.token, self.max_calls) as broker:
+                result = sandbox.run(
+                    self.argv(prompt),
+                    source,
+                    envelope,
+                    read_only=[self.binary],
+                    env=self.env(),
+                    services={self.PORT: path},
+                )
+        result.enforced["broker"] = {"calls": broker.calls, "refused": broker.refused}
+        self._read_reply(result)
+        return result
+
+    @staticmethod
+    def _read_reply(result: sandbox.Result) -> None:
+        """Turn the CLI's JSON reply into report.md and usage figures."""
+        replies = [line for line in result.log.splitlines() if line.startswith("{")]
+        try:
+            reply = json.loads(replies[-1])
+            text, failed = reply["result"], reply["is_error"]
+        except (IndexError, KeyError, ValueError):
+            result.collect_error = "the agent gave no readable reply"
+            return
+        keep = ("num_turns", "duration_ms", "total_cost_usd", "permission_denials")
+        result.enforced["agent"] = {name: reply.get(name) for name in keep}
+        result.enforced["agent"]["models"] = sorted(reply.get("modelUsage") or {})
+        if failed:
+            result.collect_error = f"the agent failed: {text[:300]}"
+        else:
+            result.files["report.md"] = text.encode()
 
 
 class TaskRefused(RuntimeError):
@@ -68,29 +144,39 @@ def check_out(clone: Path, ref: str, into: Path) -> str:
     return commit
 
 
-def launch_of(task: Dict[str, Any]) -> Dict[str, Any]:
-    launch = (task["inputs"] or {}).get("launch")
-    if not isinstance(launch, dict) or not launch.get("argv"):
-        raise TaskRefused("the task has no inputs.launch.argv")
+def launch_of(task: Dict[str, Any], agent: Optional[ClaudeCode]) -> Dict[str, Any]:
+    inputs = task["inputs"] or {}
+    launch = inputs.get("launch")
+    if isinstance(inputs.get("prompt"), str) and inputs["prompt"].strip():
+        if agent is None:
+            raise TaskRefused("the task needs an agent; no model token was given")
+        launch = {"prompt": inputs["prompt"]}
+    elif not isinstance(launch, dict) or not launch.get("argv"):
+        raise TaskRefused("the task has neither inputs.prompt nor inputs.launch.argv")
     if task["constraints"]["allow_network"] or task["constraints"]["allow_secrets"]:
         raise TaskRefused("this container offers neither network nor secrets")
     return launch
 
 
 async def run_task(
-    server: str, key: str, task_id: str, repos: Dict[str, Path], read_only: List[Path]
+    server: str,
+    key: str,
+    task_id: str,
+    repos: Dict[str, Path],
+    read_only: List[Path],
+    agent: Optional[ClaudeCode] = None,
 ) -> Dict[str, Any]:
     headers = {"Authorization": f"Bearer {key}"}
     async with sse_client(f"{server}/mcp/sse", headers) as streams:
         async with ClientSession(*streams) as session:
             await session.initialize()
             task = (await call(session, "dct_get_task", task_id=task_id))["task"]
-            launch = launch_of(task)
+            launch = launch_of(task, agent)
             slug = task["target"]["repo"]
             if slug not in repos:
                 raise TaskRefused(f"no local clone given for {slug}")
             budget = task["constraints"]["time_budget_seconds"]
-            envelope = sandbox.Envelope(wall_clock_s=min(budget, 900))
+            wall_clock_s = min(budget, 900)
 
             with tempfile.TemporaryDirectory(prefix="dct-source-") as tmp:
                 ref = task["target"]["ref"]
@@ -101,26 +187,27 @@ async def run_task(
                     "claim_generation": claim["claim_generation"],
                 }
                 try:
-                    result = await asyncio.to_thread(
-                        sandbox.run,
-                        launch["argv"],
-                        Path(tmp),
-                        envelope,
-                        launch.get("collect", []),
-                        read_only,
-                        launch.get("env"),
-                    )
+                    if agent and "prompt" in launch:
+                        result = await asyncio.to_thread(
+                            agent.run, launch["prompt"], Path(tmp), wall_clock_s
+                        )
+                    else:
+                        result = await asyncio.to_thread(
+                            sandbox.run,
+                            launch["argv"],
+                            Path(tmp),
+                            sandbox.Envelope(wall_clock_s=wall_clock_s),
+                            launch.get("collect", []),
+                            read_only,
+                            launch.get("env"),
+                        )
                     if not result.termination_confirmed:
                         raise StillRunning("something in the container may still run")
                     return await report(
                         session,
                         held,
                         result,
-                        {
-                            "commit": commit,
-                            "argv": launch["argv"],
-                            "envelope_requested": asdict(envelope),
-                        },
+                        {"commit": commit, "launch": launch},
                     )
                 except StillRunning:
                     # Leave the claim to expire: DCT then holds the task for an
@@ -182,12 +269,21 @@ def main() -> None:
     parser.add_argument("--server", default="http://127.0.0.1:8000")
     parser.add_argument("--repo", action="append", required=True, metavar="SLUG=PATH")
     parser.add_argument("--read-only", action="append", default=[], type=Path)
+    parser.add_argument("--model-token-file", type=Path)
+    parser.add_argument("--model", default="claude-opus-5-6")
+    parser.add_argument("--claude", type=Path, default=shutil.which("claude"))
     args = parser.parse_args()
     key = os.environ.get("DCT_KEY")
     if not key:
         sys.exit("set DCT_KEY to this executor's key")
     repos = {slug: Path(p) for slug, p in (r.split("=", 1) for r in args.repo)}
-    done = asyncio.run(run_task(args.server, key, args.task_id, repos, args.read_only))
+    agent = None
+    if args.model_token_file:
+        token = args.model_token_file.read_text().strip()
+        agent = ClaudeCode(Path(args.claude).resolve(), token, args.model)
+    done = asyncio.run(
+        run_task(args.server, key, args.task_id, repos, args.read_only, agent)
+    )
     print(json.dumps(done, indent=2))
 
 

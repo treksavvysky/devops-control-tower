@@ -22,6 +22,10 @@ If it can't confirm that everything has stopped, it leaves the claim to expire, 
 
 It has no seccomp filter, and the host's `/usr` is visible read-only.
 
-## Not included
+## Running an AI agent
 
-Running an AI agent inside. That needs a model credential and network access limited to the model's API.
+Give the task `inputs.prompt` instead of `inputs.launch`, and add `--model-token-file FILE`. Claude Code runs headless in the container and its reply becomes the `report.md` artifact.
+
+The container still has no network. `broker.py`, on the host, is its only way out. It accepts model calls, adds the token and sends them to `api.anthropic.com`. The token never enters the container. The broker refuses other paths, and model calls that could reach further: web search or fetch, remote MCP servers, code execution, and content fetched by URL. It allows 100 calls per task.
+
+The agent sees the repository, so its contents go to the model.
