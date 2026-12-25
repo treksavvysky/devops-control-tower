@@ -118,14 +118,15 @@ jobs:
         flags: unittests
         name: codecov-umbrella
 
-  # Builds the Docker image on pushes to main to prove the Dockerfile works.
+  # Builds the Docker image and imports the app in it, to prove the Dockerfile
+  # works. Runs on pull requests too, so a broken image shows before the merge.
   # It does NOT publish: nothing consumes a DCT image (George, 2026-11-25,
   # DEVOPS-CON-4). To publish to GHCR later, add a GHCR login step, set
   # `push: true`, and grant `packages: write`.
   build:
     needs: [lint, test]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
 
     steps:
     - uses: actions/checkout@v4
@@ -149,10 +150,22 @@ jobs:
       with:
         context: .
         push: false
-        tags: ${{ steps.meta.outputs.tags }}
+        load: true
+        tags: |
+          ${{ steps.meta.outputs.tags }}
+          dct:smoke
         labels: ${{ steps.meta.outputs.labels }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
+
+    - name: Smoke check (the image has the pinned versions and imports)
+      run: |
+        docker run --rm --entrypoint sh dct:smoke -c '
+          pip check &&
+          pip freeze --exclude-editable | sort > /tmp/image &&
+          grep -v "^#" constraints/ci-py312.txt | sort > /tmp/pins &&
+          test -z "$(comm -23 /tmp/image /tmp/pins | tee /dev/stderr)" &&
+          python -c "import devops_control_tower.api, devops_control_tower.mcp"'
 
   security:
     runs-on: ubuntu-latest
