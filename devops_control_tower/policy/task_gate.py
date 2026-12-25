@@ -278,5 +278,6 @@ def evaluate(
         target=normalized_target,
         constraints=normalized_constraints,
         inputs=task.inputs,
+        fluxion_issue=task.fluxion_issue,
         metadata=task.metadata,
     )

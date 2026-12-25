@@ -333,6 +333,7 @@ class TaskService:
             # data
             inputs=task_spec.inputs,
             task_metadata=task_spec.metadata,
+            fluxion_issue=task_spec.fluxion_issue,
             # status
             status="pending",
             # Sprint-0: trace_id for causality tracking

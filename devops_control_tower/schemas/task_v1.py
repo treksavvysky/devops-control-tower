@@ -4,6 +4,8 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, conint, constr, model_validator
 
+from ..fluxion import FluxionIssueId
+
 # Reuse your existing RequestedBy and Constraints classes as-is.
 
 
@@ -90,6 +92,11 @@ class TaskCreateLegacyV1(BaseModel):
     evidence_requirements: List[str] = Field(
         default_factory=list,
         description="Required artifacts/evidence to prove completion",
+    )
+
+    fluxion_issue: Optional[FluxionIssueId] = Field(
+        default=None,
+        description="The Fluxion issue this work is for, e.g. DEVOPS-CON-6",
     )
 
     metadata: Dict[str, Any] = Field(default_factory=dict)
@@ -184,6 +191,11 @@ class TaskCreateV1(BaseModel):
     evidence_requirements: List[str] = Field(
         default_factory=list,
         description="Required artifacts/evidence to prove completion",
+    )
+
+    fluxion_issue: Optional[FluxionIssueId] = Field(
+        default=None,
+        description="The Fluxion issue this work is for, e.g. DEVOPS-CON-6",
     )
 
     metadata: Dict[str, Any] = Field(default_factory=dict)

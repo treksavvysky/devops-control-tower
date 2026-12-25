@@ -233,6 +233,7 @@ def dct_list_tasks(
                     "time_budget_seconds": t.time_budget_seconds,
                     "queued_at": t.queued_at,
                     "cwom_issue_id": t.cwom_issue_id,
+                    "fluxion_issue": t.fluxion_issue,
                 }
                 for t in tasks
             ],
@@ -346,6 +347,7 @@ def dct_claim_task(task_id: str) -> str:
                     repo_kind="Repo",
                     task_id=str(task.id),
                     claim_generation=token.generation,
+                    fluxion_issue=task.fluxion_issue,
                     status="running",
                     mode="agent",
                     executor=_executor_record(actor),
@@ -382,6 +384,8 @@ def dct_claim_task(task_id: str) -> str:
                 "title": issue.title,
                 "type": issue.type,
                 "status": issue.status,
+                "status_scope": "dct_execution",
+                "fluxion_issue": task.fluxion_issue,
             }
             if issue.acceptance:
                 issue_data["acceptance_criteria"] = (
@@ -945,6 +949,7 @@ def dct_get_run(run_id: str) -> str:
     """Get full details of a CWOM Run."""
     db = _get_db()
     try:
+        from devops_control_tower.cwom.attestation import attestation_report
         from devops_control_tower.cwom.services import EvidencePackService
         from devops_control_tower.db.cwom_models import CWOMRunModel
 
@@ -959,6 +964,9 @@ def dct_get_run(run_id: str) -> str:
         ep = ep_svc.get_for_run(run_id)
         if ep:
             result["evidence_pack"] = ep.to_dict()
+
+        # For a Fluxion attestor; None until the run has been reviewed
+        result["attestation"] = attestation_report(db, run)
 
         return _success(run=result)
     except Exception as exc:
@@ -1215,6 +1223,7 @@ def dct_enqueue_task(
     payload: Optional[Dict[str, Any]] = None,
     constraints: Optional[Dict[str, Any]] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    fluxion_issue: Optional[str] = None,
 ) -> str:
     """Submit a new task to the queue."""
     actor = _actor_id()
@@ -1284,6 +1293,7 @@ def dct_enqueue_task(
             "inputs": inputs or payload or {},
             "acceptance_criteria": acceptance_criteria or [],
             "metadata": metadata or {},
+            "fluxion_issue": fluxion_issue,
         }
         if idempotency_key:
             task_data["idempotency_key"] = idempotency_key

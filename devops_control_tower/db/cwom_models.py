@@ -388,6 +388,9 @@ class CWOMIssueModel(Base):
             "type": self.type,
             "priority": self.priority,
             "status": self.status,
+            # How the attempts are going, not whether the work is accepted:
+            # Fluxion decides that (DEVOPS-CON-6)
+            "status_scope": "dct_execution",
             "assignees": self.assignees,
             "watchers": self.watchers,
             "doctrine_refs": [
@@ -748,6 +751,8 @@ class CWOMRunModel(Base):
     # Completion stage after the task's result was accepted: "pending" until
     # proof/review has committed, then "done". Recovered by recover_pending_proofs.
     proof_status = Column(String(16), nullable=True)
+    # The Fluxion issue this attempt is for (DEVOPS-CON-6)
+    fluxion_issue = Column(String(64), nullable=True, index=True)
 
     # Metadata
     tags = Column(JSON, nullable=False, default=list)
@@ -818,6 +823,7 @@ class CWOMRunModel(Base):
             "task_id": self.task_id,
             "claim_generation": self.claim_generation,
             "proof_status": self.proof_status,
+            "fluxion_issue": self.fluxion_issue,
             "tags": self.tags,
             "meta": self.meta,
             "created_at": self.created_at.isoformat() if self.created_at else None,

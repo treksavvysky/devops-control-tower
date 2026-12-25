@@ -723,6 +723,7 @@ class RunService:
             cost={},  # Set via update
             outputs={},  # Set via update
             failure=None,  # Set via update if failed
+            fluxion_issue=run.fluxion_issue,
             tags=run.tags,
             meta=run.meta,
             created_at=now,
