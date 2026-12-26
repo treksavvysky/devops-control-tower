@@ -16,7 +16,8 @@ It has no Fluxion client and makes no network requests. Use the example in
 
 - Objective names the Fluxion issue, revision, fixed purpose, two immutable
   commits, total seconds and ordered criteria. The fixed template maps each
-  criterion to one 300-second read-only analysis. It accepts no arbitrary
+  criterion to one 300-second read-only analysis for totals of 600–900.
+  A new signed 1,800-second objective selects two 900-second analyses. It accepts no arbitrary
   command, repository, additional dependency or release action.
 - The grant names the operator, expiry, revocation state and fingerprint over
   the objective and instructions. This digest detects changes. It cannot
@@ -39,14 +40,30 @@ or close those issues. The AetherMux experiment (7) remains separate.
 The isolated launcher replaces dependence on a previous scratch environment
 for intake only. No worker or recovery daemon is commissioned.
 
-The isolated API defaults to a local file gate. Only the expected task may
-be posted, only to /tasks/enqueue. Other writes are denied. A trusted local
-operator controls the snapshot and process. This is not proof of a live
-authorisation chain. The shared DCT application is unchanged.
+## Signed pilot intake
 
-Before live use enforce approval on the shared server and again before dispatch,
-including direct API and MCP paths. Reconcile revision and receipt changes
-against existing claims, freeze on conflicting payloads, and bind the budget
-across retries. Require a separately authorised Atlas route, durable audit
-storage, independent verification and tested cancellation. See DEVOPS-CON-14
-for follow-up tracking.
+The launcher accepts only the next planned review on POST /tasks/enqueue.
+Other write paths, including MCP, are refused. There is no ungated test
+switch. The shared application outside the launcher remains unchanged.
+
+In a private state directory the operator provisions trust.json with the
+operator and verifier Ed25519 public keys (raw bytes as hex) and the planner
+identity matching a DCT credential. Access to this directory is trusted.
+An external writer atomically replaces snapshot.json with the Snapshot
+model from authority.py. Operator and verifier sign the exact approval_bytes
+and history_bytes respectively. The latter covers the operator signature,
+history, timestamp and monotonically increasing per-issue sequence. Signatures
+are hex encoded. The private keys belong outside the runtime. The test
+provisioner generates synthetic identities. Never install those in production.
+
+Intake and dispatch each verify the approval, caller, distinct verifier,
+two-minute history freshness, rollback protection, scope and evidence.
+The three-file preview CLI is advisory only. A valid signature proves key
+possession, so production also needs a trusted association to the approver,
+a source of current revocations and an independent verifier that checks
+actual evidence. A missing or expired snapshot blocks new work. Revocation
+does not itself stop an already running job. Use the cancellation procedure.
+
+Run all linked tests with
+`.venv/bin/python -m pytest -o addopts='' tests/test_{runtime,objective,authority,dispatch,recovery}.py`.
+See [dispatch](DISPATCH.md) and [recovery](RECOVERY.md) before rollout.

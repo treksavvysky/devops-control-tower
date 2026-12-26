@@ -1,6 +1,5 @@
 """DEVOPS-CON-16. Synthetic grants only, never use a live agent key."""
 
-import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -79,23 +78,21 @@ def test_scope_and_authority():
 
 
 def test_restart_replay(tmp_path):
+    from tests.test_authority import provision
     from tests.test_runtime import running_pilot
 
     obj, grant, history = scenario()
-    with running_pilot(tmp_path, gated=True) as client:
+    with running_pilot(tmp_path) as client:
         task = plan(obj, grant, history)["task"]
-        snapshot = tmp_path / "snapshot.json"
-        data = {
-            "objective": obj.model_dump(mode="json"),
-            "grant": grant.model_dump(mode="json"),
-            "history": history.model_dump(mode="json"),
-        }
         assert client.post("/tasks/enqueue", json=task).status_code == 403
-        data["grant"]["revoked"] = True
-        snapshot.write_text(json.dumps(data))
+        revoked = grant.model_copy(update={"revoked": True})
+        provision(tmp_path, obj, revoked, history)
         assert client.post("/tasks/enqueue", json=task).status_code == 403
-        data["grant"]["revoked"] = False
-        snapshot.write_text(json.dumps(data))
+        provision(tmp_path, obj, grant, history)
+        pause = tmp_path / "paused"
+        pause.touch()
+        assert client.post("/tasks/enqueue", json=task).status_code == 403
+        pause.unlink()
         assert client.post("/mcp", json=task).status_code == 403
         changed = dict(task, operation="code_change")
         assert client.post("/tasks/enqueue", json=changed).status_code == 403
@@ -103,7 +100,7 @@ def test_restart_replay(tmp_path):
         response = client.post("/tasks/enqueue", json=plan(obj, grant, history)["task"])
         assert response.status_code == 201, response.text
         task_id = response.json()["task_id"]
-    with running_pilot(tmp_path, gated=True) as client:
+    with running_pilot(tmp_path) as client:
         retry = client.post("/tasks/enqueue", json=plan(obj, grant, history)["task"])
         assert retry.status_code == 409, retry.text
         assert retry.json()["task_id"] == task_id
@@ -115,3 +112,10 @@ def test_restart_replay(tmp_path):
 
 def first_criterion(obj, grant, history):
     return plan(obj, grant, history)["task"]["acceptance_criteria"][0]
+
+
+@pytest.mark.parametrize("seconds", [599, 901, 1799, 1801, True, "1800"])
+def test_invalid_time_tiers(seconds):
+    obj, _, _ = scenario()
+    with pytest.raises(ValueError):
+        Objective(**{**obj.model_dump(), "seconds": seconds})

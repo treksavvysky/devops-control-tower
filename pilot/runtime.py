@@ -10,7 +10,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--intake-test-only", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     state = args.state
@@ -57,8 +56,7 @@ def main() -> None:
         from devops_control_tower.api import app
         from pilot.objective import install_intake_gate
 
-        if not args.intake_test_only:
-            install_intake_gate(app, Path("snapshot.json"))
+        install_intake_gate(app, Path.cwd())
         uvicorn.run(
             app,
             host="127.0.0.1",
