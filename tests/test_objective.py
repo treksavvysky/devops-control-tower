@@ -1,5 +1,6 @@
 """DEVOPS-CON-16. Synthetic grants only, never use a live agent key."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -81,11 +82,28 @@ def test_restart_replay(tmp_path):
     from tests.test_runtime import running_pilot
 
     obj, grant, history = scenario()
-    with running_pilot(tmp_path) as client:
+    with running_pilot(tmp_path, gated=True) as client:
+        task = plan(obj, grant, history)["task"]
+        snapshot = tmp_path / "snapshot.json"
+        data = {
+            "objective": obj.model_dump(mode="json"),
+            "grant": grant.model_dump(mode="json"),
+            "history": history.model_dump(mode="json"),
+        }
+        assert client.post("/tasks/enqueue", json=task).status_code == 403
+        data["grant"]["revoked"] = True
+        snapshot.write_text(json.dumps(data))
+        assert client.post("/tasks/enqueue", json=task).status_code == 403
+        data["grant"]["revoked"] = False
+        snapshot.write_text(json.dumps(data))
+        assert client.post("/mcp", json=task).status_code == 403
+        changed = dict(task, operation="code_change")
+        assert client.post("/tasks/enqueue", json=changed).status_code == 403
+        assert client.get("/tasks").json() == []
         response = client.post("/tasks/enqueue", json=plan(obj, grant, history)["task"])
         assert response.status_code == 201, response.text
         task_id = response.json()["task_id"]
-    with running_pilot(tmp_path) as client:
+    with running_pilot(tmp_path, gated=True) as client:
         retry = client.post("/tasks/enqueue", json=plan(obj, grant, history)["task"])
         assert retry.status_code == 409, retry.text
         assert retry.json()["task_id"] == task_id

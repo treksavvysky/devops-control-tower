@@ -39,7 +39,12 @@ or close those issues. The AetherMux experiment (7) remains separate.
 The isolated launcher replaces dependence on a previous scratch environment
 for intake only. No worker or recovery daemon is commissioned.
 
-Before live use enforce approval at the server and again before dispatch,
+The isolated API defaults to a local file gate. Only the expected task may
+be posted, only to /tasks/enqueue. Other writes are denied. A trusted local
+operator controls the snapshot and process. This is not proof of a live
+authorisation chain. The shared DCT application is unchanged.
+
+Before live use enforce approval on the shared server and again before dispatch,
 including direct API and MCP paths. Reconcile revision and receipt changes
 against existing claims, freeze on conflicting payloads, and bind the budget
 across retries. Require a separately authorised Atlas route, durable audit

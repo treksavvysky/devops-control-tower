@@ -15,7 +15,7 @@ import pytest
 
 
 @contextmanager
-def running_pilot(state):
+def running_pilot(state, *, gated=False):
     key = secrets.token_urlsafe()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -30,6 +30,7 @@ def running_pilot(state):
             str(state),
             "--port",
             str(port),
+            *([] if gated else ["--intake-test-only"]),
         ],
         env={
             **os.environ,

@@ -134,3 +134,32 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def install_intake_gate(app, snapshot):
+    """Constrain this isolated rehearsal, never the shared production app."""
+    from starlette.responses import JSONResponse
+
+    @app.middleware("http")
+    async def guard(request, call_next):
+        path = request.url.path
+        if request.method == "GET" and (
+            path in {"/health", "/tasks"} or path.startswith("/tasks/")
+        ):
+            return await call_next(request)
+        if request.method == "POST" and path == "/tasks/enqueue":
+            try:
+                data = json.loads(snapshot.read_bytes())
+                expected = plan(
+                    Objective.model_validate_json(json.dumps(data["objective"])),
+                    Grant.model_validate_json(json.dumps(data["grant"])),
+                    History.model_validate_json(json.dumps(data["history"])),
+                )
+                if expected["state"] == "candidate" and (
+                    json.dumps(await request.json(), sort_keys=True)
+                    == json.dumps(expected["task"], sort_keys=True)
+                ):
+                    return await call_next(request)
+            except (ValueError, TypeError, KeyError, OSError):
+                pass
+        return JSONResponse({"detail": "outside pilot approval"}, status_code=403)
