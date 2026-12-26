@@ -3,7 +3,7 @@
 import json
 from datetime import datetime, timezone
 from hashlib import sha256
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -32,7 +32,7 @@ class Objective(Record):
     issue: FluxionIssueId
     revision: int = Field(ge=1)
     purpose: Literal["review-interrupted-jobs"]
-    seconds: int = Field(ge=600, le=900) | Literal[1800]
+    seconds: Annotated[int, Field(ge=600, le=900)] | Literal[1800]
     infrastructure: str = Field(pattern=r"^[0-9a-f]{40}$")
     ecosystem: str = Field(pattern=r"^[0-9a-f]{40}$")
     criteria: list[Literal["implementation", "guidance"]]

@@ -112,3 +112,10 @@ def test_restart_replay(tmp_path):
 
 def first_criterion(obj, grant, history):
     return plan(obj, grant, history)["task"]["acceptance_criteria"][0]
+
+
+@pytest.mark.parametrize("seconds", [599, 901, 1799, 1801, True, "1800"])
+def test_invalid_time_tiers(seconds):
+    obj, _, _ = scenario()
+    with pytest.raises(ValueError):
+        Objective(**{**obj.model_dump(), "seconds": seconds})
