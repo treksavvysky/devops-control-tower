@@ -1,3 +1,4 @@
+cryptography>=42
 pytest
 pytest-asyncio
 pytest-cov

@@ -23,12 +23,9 @@ intake returns 409 with a single queued row. A second owner must be refused.
 
 ## Run manually
 
-The default gate reads `snapshot.json` in the private state directory on
-each submission. It contains the three objects `objective`, `grant` and
-`history` described in the contract. Without it, writes are refused.
-The explicit `--intake-test-only` flag starts a generic ungated DCT API
-for testing authentication and persistence alone. Never use that flag
-with real work. Always use a separate empty state directory for that test.
+The gate reads trust.json and the signed snapshot.json on each submission.
+Follow [the contract](OBJECTIVES.md). Without them writes are refused.
+Do not attach standard workers or a second application to the pilot database.
 
 Use a new private directory outside the checkout. Retain the directory to
 replay the same ledger. Use only fresh pilot credentials, never a live key.

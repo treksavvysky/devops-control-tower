@@ -32,7 +32,7 @@ class Objective(Record):
     issue: FluxionIssueId
     revision: int = Field(ge=1)
     purpose: Literal["review-interrupted-jobs"]
-    seconds: int = Field(ge=600, le=900)
+    seconds: int = Field(ge=600, le=900) | Literal[1800]
     infrastructure: str = Field(pattern=r"^[0-9a-f]{40}$")
     ecosystem: str = Field(pattern=r"^[0-9a-f]{40}$")
     criteria: list[Literal["implementation", "guidance"]]
@@ -96,7 +96,7 @@ def plan(objective: Objective, grant: Grant, history: History):
             "operation": "analysis",
             "target": {"repo": f"treksavvysky/{repo}", "ref": getattr(objective, repo)},
             "constraints": {
-                "time_budget_seconds": 300,
+                "time_budget_seconds": 900 if objective.seconds == 1800 else 300,
                 "allow_network": False,
                 "allow_secrets": False,
             },
@@ -136,9 +136,13 @@ if __name__ == "__main__":
     main()
 
 
-def install_intake_gate(app, snapshot):
-    """Constrain this isolated rehearsal, never the shared production app."""
+def install_intake_gate(app, directory):
+    """Constrain every mutation exposed by the isolated API."""
     from starlette.responses import JSONResponse
+
+    from devops_control_tower.auth import authenticate
+    from pilot.authority import current
+    from pilot.recovery import check_controls
 
     @app.middleware("http")
     async def guard(request, call_next):
@@ -148,18 +152,18 @@ def install_intake_gate(app, snapshot):
         ):
             return await call_next(request)
         if request.method == "POST" and path == "/tasks/enqueue":
+            caller = authenticate(request.headers.get("authorization"))
+            if not caller or not caller.identity:
+                return JSONResponse({"detail": "planner required"}, status_code=401)
             try:
-                data = json.loads(snapshot.read_bytes())
-                expected = plan(
-                    Objective.model_validate_json(json.dumps(data["objective"])),
-                    Grant.model_validate_json(json.dumps(data["grant"])),
-                    History.model_validate_json(json.dumps(data["history"])),
+                body = await request.json()
+                expected = plan(*current(directory, caller=caller.identity))["task"]
+                check_controls(directory, expected["idempotency_key"])
+                permitted = json.dumps(body, sort_keys=True) == json.dumps(
+                    expected, sort_keys=True
                 )
-                if expected["state"] == "candidate" and (
-                    json.dumps(await request.json(), sort_keys=True)
-                    == json.dumps(expected["task"], sort_keys=True)
-                ):
-                    return await call_next(request)
-            except (ValueError, TypeError, KeyError, OSError):
-                pass
+            except (ValueError, TypeError, KeyError, OSError, RuntimeError):
+                permitted = False
+            if permitted:
+                return await call_next(request)
         return JSONResponse({"detail": "outside pilot approval"}, status_code=403)

@@ -15,7 +15,7 @@ import pytest
 
 
 @contextmanager
-def running_pilot(state, *, gated=False):
+def running_pilot(state):
     key = secrets.token_urlsafe()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -30,7 +30,6 @@ def running_pilot(state, *, gated=False):
             str(state),
             "--port",
             str(port),
-            *([] if gated else ["--intake-test-only"]),
         ],
         env={
             **os.environ,
@@ -69,15 +68,13 @@ def running_pilot(state, *, gated=False):
 
 
 def test_denial_and_persistent_intake(tmp_path):
-    task = {
-        "idempotency_key": "pilot-recovery",
-        "requested_by": {"kind": "agent", "id": "not-trusted"},
-        "objective": "Review the job interruption rules",
-        "operation": "analysis",
-        "target": {"repo": "treksavvysky/infrastructure", "ref": "a" * 40},
-        "constraints": {"time_budget_seconds": 60},
-        "fluxion_issue": "DEVOPS-CON-15",
-    }
+    from pilot.objective import plan
+    from tests.test_authority import provision
+    from tests.test_objective import scenario
+
+    args = scenario()
+    provision(tmp_path, *args)
+    task = plan(*args)["task"]
     with running_pilot(tmp_path) as client:
         for token in ["unknown-identity-key", "untrusted-parent-shared-key"]:
             headers = {"Authorization": f"Bearer {token}"}
