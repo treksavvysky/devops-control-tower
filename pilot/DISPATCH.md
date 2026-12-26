@@ -22,9 +22,8 @@ No worker, route, credentials or persistent scheduler are installed.
   even on a refusal. It must bound I/O and preserve caller identity. Commands
   are fixed to the reviewed `codex-job` client. Prompts travel via stdin.
   The route label and time limit are trusted capabilities supplied by the host,
-  never task input. There is no default network or shell implementation.
-- The existing Atlas commissioner route is `chatgpt@atlas-xxl`. It is not a
-  grant to DCT. Atlas enforces 900 seconds. The original 300-second
+  never task input. The [commissioning bridge](COMMISSION.md) supplies a fixed SSH client.
+- Only `dct-review@atlas-xxl` is accepted. The ChatGPT route cannot be used. Atlas enforces 900 seconds. The original 300-second
   candidates are refused. Only a separately signed 1,800-second objective
   admits two 900-second checks. No existing grant gains more time.
   The CLI has no per-request timeout field. A standing route requires an

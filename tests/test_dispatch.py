@@ -43,7 +43,7 @@ class FakeAtlas:
                 "workspace_id": request["workspace_id"],
                 "profile": request["profile"],
                 "commit": request["expected_commit"],
-                "commissioned_by": "ChatGPT@gateway",
+                "commissioned_by": "DCT@codejourney",
                 "executed_by": "Codex@atlas-xxl",
             }
             if self.lose_ack:
