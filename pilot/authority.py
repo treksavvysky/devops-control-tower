@@ -75,9 +75,28 @@ def findings(directory, digest):
     return _read(directory, digest).findings
 
 
+SERVICE_STATE = Path("/var/lib/dct")
+SERVICE_CONFIG = Path("/etc/dct")
+
+
+def _record_bytes(directory, name):
+    if directory.resolve() != SERVICE_STATE:
+        return (directory / name).read_bytes()
+    # A ledger restore cannot restore service authority. Only the independent
+    # publisher can update this root-owned configuration.
+    path = SERVICE_CONFIG / name
+    for item in (SERVICE_CONFIG, path):
+        info = item.lstat()
+        if item.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("untrusted service authority")
+    if not path.is_file():
+        raise ValueError("missing service authority")
+    return path.read_bytes()
+
+
 def _verify(directory):
-    trust = Trust.model_validate_json((directory / "trust.json").read_bytes())
-    snap = Snapshot.model_validate_json((directory / "snapshot.json").read_bytes())
+    trust = Trust.model_validate_json(_record_bytes(directory, "trust.json"))
+    snap = Snapshot.model_validate_json(_record_bytes(directory, "snapshot.json"))
     operator = bytes.fromhex(trust.operator)
     verifier = bytes.fromhex(trust.verifier)
     if operator == verifier:

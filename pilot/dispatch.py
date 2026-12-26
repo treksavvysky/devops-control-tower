@@ -14,7 +14,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from pilot import authority, recovery
 from pilot.objective import plan
 
-ROUTE = "chatgpt@atlas-xxl"
+ROUTE = "dct-review@atlas-xxl"
 BUSY = "busy: another job is running; try again later"
 FINAL = {"succeeded", "failed", "timed_out", "cancelled", "interrupted"}
 
@@ -155,7 +155,7 @@ def _record(db, row, response):
         "workspace_id": request["workspace_id"],
         "commit": request["expected_commit"],
         "profile": request["profile"],
-        "commissioned_by": "ChatGPT@gateway",
+        "commissioned_by": "DCT@codejourney",
         "executed_by": "Codex@atlas-xxl",
     }
     state = response["state"]
