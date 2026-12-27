@@ -54,6 +54,8 @@ why, and the test result you actually saw. End with a section headed \
 RETRYABLE = ("failed", "cancelled", "refused", "publish_failed", "runner_refused")
 # Phases with a pull request waiting for George to merge or close it
 OPEN_PR = ("ready", "ci_failed", "ci_unknown")
+# Conclusions of a workflow run that checked nothing: neither a pass nor a failure
+NOT_RUN = ("skipped", "neutral")
 NOT_VERIFIED = re.compile(r"^\W*not (done or |yet )?verified", re.IGNORECASE)
 HEADING = re.compile(r"^(#|\*\*)")
 BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(?:\[[ xX]\]\s*)?")
@@ -416,9 +418,17 @@ def check_ci(slack: Slack, entry: Dict[str, Any], run: Optional[Path] = None) ->
     runs = json.loads(done.stdout)
     entry["ci_checks"] += 1
     if runs and all(r["status"] == "completed" for r in runs):
-        failed = [r["name"] for r in runs if r["conclusion"] != "success"]
-        entry["phase"] = "ci_failed" if failed else "ready"
-        result = f"CI failed ({', '.join(failed)})" if failed else "CI passed"
+        ran = [r for r in runs if r["conclusion"] not in NOT_RUN]
+        failed = [r["name"] for r in ran if r["conclusion"] != "success"]
+        if failed:
+            entry["phase"] = "ci_failed"
+            result = f"CI failed ({', '.join(failed)})"
+        elif ran:
+            entry["phase"] = "ready"
+            result = "CI passed"
+        else:
+            entry["phase"] = "ci_unknown"
+            result = "no check ran, all were skipped or neutral"
         slack.post(entry, card(entry, run, result))
     elif entry["ci_checks"] >= 60:
         entry["phase"] = "ci_unknown"
