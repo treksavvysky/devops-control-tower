@@ -61,6 +61,9 @@ def commit_patch(
         check=True,
         capture_output=True,
     )
+    # A clone takes only the source's local branches. The runner's clone is kept
+    # up to date by fetching, so newer commits sit under its remote-tracking refs.
+    git(into, "fetch", "-q", str(source), "+refs/remotes/*:refs/remotes/source/*")
     git(into, "checkout", "-q", "-b", branch, commit)
     git(into, "apply", "--index", "--whitespace=nowarn", str(patch.resolve()))
     changes = staged(into)
