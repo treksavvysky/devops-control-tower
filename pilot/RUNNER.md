@@ -29,6 +29,7 @@ tasks queued with `add` are run. Adding an issue is the approval to work on it.
 |---|---|
 | queued, running | Waiting for the timer, or the agent is at work |
 | draft pull request, CI passed or failed | Review it; the runner never merges. The CI message lists the acceptance criteria (not judged), what the agent did not verify, and the run's time and cost |
+| no check ran | Every workflow run was skipped or neutral, so CI says nothing about the draft pull request. Review it as untested |
 | merged as is, merged after changes, closed | The runner saw what you did and wrote a Fluxion change log. It does not change the issue's status |
 | not published | The patch touched `.github/`, `.gitattributes`, `.gitmodules`, a link or a submodule. It is kept on the host |
 | failed, held, error | Nothing was published. `held` needs an operator (`dct-held`) |

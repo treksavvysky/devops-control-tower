@@ -186,18 +186,36 @@ def test_adding_during_a_tick_is_not_lost(config):
 
 
 @pytest.mark.parametrize(
-    "conclusion,phase", [("success", "ready"), ("failure", "ci_failed")]
+    "conclusions,phase,result",
+    [
+        (["success"], "ready", "CI passed"),
+        (["success", "skipped"], "ready", "CI passed"),
+        (["neutral", "success"], "ready", "CI passed"),
+        (["failure"], "ci_failed", "CI failed (CI0)"),
+        (["success", "cancelled"], "ci_failed", "CI failed (CI1)"),
+        (["timed_out"], "ci_failed", "CI failed (CI0)"),
+        (["something_new"], "ci_failed", "CI failed (CI0)"),
+        (["skipped", "failure", "neutral"], "ci_failed", "CI failed (CI1)"),
+        (["skipped"], "ci_unknown", "no check ran"),
+        (["neutral"], "ci_unknown", "no check ran"),
+        (["skipped", "neutral"], "ci_unknown", "no check ran"),
+    ],
 )
-def test_ci_result_is_reported(monkeypatch, conclusion, phase):
-    runs = [{"name": "CI", "status": "completed", "conclusion": conclusion}]
+def test_ci_result_is_reported(monkeypatch, conclusions, phase, result):
+    runs = [
+        {"name": f"CI{i}", "status": "completed", "conclusion": conclusion}
+        for i, conclusion in enumerate(conclusions)
+    ]
     monkeypatch.setattr(
         subprocess,
         "run",
         lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(runs), ""),
     )
     entry = {"repo": "o/r", "head": "f", "ci_checks": 0, "issue": "A-1", "pr": "u"}
-    runner.check_ci(Quiet(), entry)
+    slack = Quiet()
+    runner.check_ci(slack, entry)
     assert entry["phase"] == phase
+    assert len(slack.said) == 1 and slack.said[0].startswith(f"A-1 {result}")
 
 
 def test_a_commit_the_source_has_only_fetched_can_be_published(repo, tmp_path):
