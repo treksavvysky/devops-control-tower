@@ -28,9 +28,14 @@ tasks queued with `add` are run. Adding an issue is the approval to work on it.
 | Thread says | Meaning |
 |---|---|
 | queued, running | Waiting for the timer, or the agent is at work |
-| draft pull request, CI passed or failed | Review it; the runner never merges |
+| draft pull request, CI passed or failed | Review it; the runner never merges. The CI message lists the acceptance criteria (not judged), what the agent did not verify, and the run's time and cost |
+| merged as is, merged after changes, closed | The runner saw what you did and wrote a Fluxion change log. It does not change the issue's status |
 | not published | The patch touched `.github/`, `.gitattributes`, `.gitmodules`, a link or a submodule. It is kept on the host |
 | failed, held, error | Nothing was published. `held` needs an operator (`dct-held`) |
+
+An issue whose run failed, was refused or whose pull request was closed can be
+added again. If a tick itself fails, `dct-runner-alert.service` says so in Slack,
+at most once in six hours. It can't report a stopped timer or a dead host.
 
 One task at a time, at most 15 minutes, 100 model calls. Runs draw on the model
 token's subscription. The pull request's description is the agent's own report,
@@ -43,7 +48,7 @@ git clone https://github.com/treksavvysky/devops-control-tower ~/dct-runner/app
 uv venv --python 3.12 ~/dct-runner/venv
 VIRTUAL_ENV=~/dct-runner/venv uv pip install -c ~/dct-runner/app/constraints/ci-py312.txt mcp
 install -D -m 600 ~/dct-runner/app/pilot/runner.example.json ~/.config/dct-runner/config.json
-cp ~/dct-runner/app/pilot/systemd/dct-runner.* ~/.config/systemd/user/
+cp ~/dct-runner/app/pilot/systemd/dct-runner* ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now dct-runner.timer   # only once DCT is deployed
 ```
