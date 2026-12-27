@@ -401,9 +401,9 @@ python -m devops_control_tower.worker --poll-interval 10 --executor stub
 
 | Verdict | Meaning |
 |---------|---------|
-| `pass` | All automated checks passed, evidence requirements met |
+| `pass` | All automated checks passed, evidence requirements met, no criteria unverified |
 | `fail` | Run failed or errored |
-| `partial` | Some evidence missing |
+| `partial` | Some evidence missing or acceptance criteria unverified |
 | `pending` | Awaiting evaluation (not used in v0) |
 
 v0 marks acceptance criteria as "unverified" - LLM evaluation comes in v1.

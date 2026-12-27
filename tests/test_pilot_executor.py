@@ -76,7 +76,11 @@ def test_a_task_runs_and_is_reported(pilot):
     )
     assert error is None, error
     assert task["status"] == "completed" and task["assigned_to"] == "Tester@pytest"
-    assert done["evidence_pack"]["verdict"] == "pass"
+    # The objective stands in as the criterion, and v0 can't verify it
+    assert done["evidence_pack"]["verdict"] == "partial"
+    assert done["evidence_pack"]["verdict_reason"] == (
+        "All automated checks passed, but 1 acceptance criteria unverified"
+    )
     run = client.get(f"/cwom/runs/{done['run_id']}").json()
     assert run["fluxion_issue"] == "DEVOPS-CON-12"
     artifacts = {

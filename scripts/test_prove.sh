@@ -222,16 +222,16 @@ else
 fi
 
 #############################################
-# Test 6: Verify verdict is pass
+# Test 6: Verify verdict is partial (v0 leaves criteria unverified)
 #############################################
 echo ""
-echo "=== Test 6: Verify Verdict is Pass ==="
+echo "=== Test 6: Verify Verdict is Partial ==="
 
 if [ -n "$EVIDENCE_PACK_ID" ]; then
     RESPONSE=$(curl -s "$BASE_URL/cwom/evidence-packs/$EVIDENCE_PACK_ID")
     VERDICT=$(echo "$RESPONSE" | jq -r '.verdict // empty')
 
-    run_test "Verdict is pass" "pass" "$VERDICT"
+    run_test "Verdict is partial" "partial" "$VERDICT"
 
     # Show check counts
     CHECKS_PASSED=$(echo "$RESPONSE" | jq -r '.checks_passed // 0')

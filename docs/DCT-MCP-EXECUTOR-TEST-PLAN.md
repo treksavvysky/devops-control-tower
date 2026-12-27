@@ -85,7 +85,7 @@ The DCT MCP server should be configured in the project's `.claude/settings.local
 5. **Complete:** `dct_complete_task(task_id, success=true, summary="Created README")` — expect evidence_pack verdict and review status
 6. **Verify:** `dct_get_task(task_id)` — status should be `completed`
 7. **Verify:** `dct_get_run(run_id)` — status should be `done` (auto-approved) or `under_review`
-8. **Verify:** `dct_get_evidence(evidence_pack_id)` — verdict should be `pass`
+8. **Verify:** `dct_get_evidence(evidence_pack_id)` — verdict should be `partial` (v0 leaves acceptance criteria unverified)
 
 ### Test 4: Failed task workflow
 
@@ -105,7 +105,7 @@ The DCT MCP server should be configured in the project's `.claude/settings.local
 1. After completing Test 3, use:
    - `dct_get_audit_trail(entity_kind="Run", entity_id=run_id)` — should show status transitions
    - `dct_get_evidence(evidence_pack_id)` — should show verdict details
-   - `dct_list_pending_reviews()` — should be empty if auto-approve is on
+   - `dct_list_pending_reviews()` — should show the evidence pack (`partial` is not auto-approved)
 
 ### Test 6: Review workflow (manual review)
 

@@ -116,7 +116,9 @@ def clock(monkeypatch):
 
 
 def _enqueue(budget=30, metadata=None, objective="lease test"):
-    kw = {"metadata": metadata} if metadata is not None else {}
+    if metadata is None:
+        # Nothing to verify, so a successful run's verdict is "pass"
+        metadata = {"acceptance_criteria": []}
     r = json.loads(
         mcp_module.dct_enqueue_task(
             objective=objective,
@@ -124,7 +126,7 @@ def _enqueue(budget=30, metadata=None, objective="lease test"):
             target_repo="testorg/repo",
             time_budget_seconds=budget,
             acceptance_criteria=["report exists"],
-            **kw,
+            metadata=metadata,
         )
     )
     assert r["success"], r
@@ -629,6 +631,28 @@ def test_production_run_eligible_only_with_independent_approval(backend, monkeyp
         assert body["production_eligibility"] == {"eligible": True, "reasons": []}
     finally:
         db.close()
+
+
+def test_unverified_criteria_need_manual_review(backend):
+    """DEVOPS-CON-27: auto-approve is ON for "pass", but the verdict is partial."""
+    _, run_id, done = _run_to_evidence(backend, metadata={})
+    assert done["evidence_pack"]["verdict"] == "partial"
+    assert "1 acceptance criteria unverified" in done["evidence_pack"]["verdict_reason"]
+    assert done["review"]["status"] == "awaiting_manual_review"
+    assert done["run_status"] == "under_review"
+
+    ep_id = done["evidence_pack"]["id"]
+    ok = _as(
+        "reviewer@test", mcp_module.dct_submit_review, ep_id, "approved", "checked"
+    )
+    assert ok["success"], ok
+    run = _as("reviewer@test", mcp_module.dct_get_run, run_id)["run"]
+    assert run["status"] == "done"
+    assert run["attestation"]["evidence_pack"]["verdict"] == "partial"
+    assert run["attestation"]["production_eligibility"] == {
+        "eligible": False,
+        "reasons": ["verdict is 'partial', not 'pass'"],
+    }
 
 
 # =============================================================================
