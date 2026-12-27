@@ -178,7 +178,9 @@ async def run_task(
     repos: Dict[str, Path],
     read_only: List[Path],
     agent: Optional[ClaudeCode] = None,
+    out: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    """Run one task. With ``out``, the collected files are also saved there."""
     headers = {"Authorization": f"Bearer {key}"}
     async with sse_client(f"{server}/mcp/sse", headers) as streams:
         async with ClientSession(*streams) as session:
@@ -221,6 +223,8 @@ async def run_task(
                         )
                     if not result.termination_confirmed:
                         raise StillRunning("something in the container may still run")
+                    if out is not None:
+                        save(out, result)
                     return await report(
                         session,
                         held,
@@ -241,6 +245,13 @@ async def run_task(
                         **held,
                     )
                     raise
+
+
+def save(out: Path, result: sandbox.Result) -> None:
+    """Keep the exact bytes: what DCT records has been decoded to text."""
+    out.mkdir(parents=True, exist_ok=True)
+    for name, body in result.files.items():
+        (out / Path(name).name).write_bytes(body)
 
 
 async def report(
@@ -291,6 +302,7 @@ def main() -> None:
     parser.add_argument("--model-token-file", type=Path)
     parser.add_argument("--model", default="claude-opus-5-6")
     parser.add_argument("--claude", type=Path, default=shutil.which("claude"))
+    parser.add_argument("--out", type=Path, help="also save the collected files here")
     args = parser.parse_args()
     key = os.environ.get("DCT_KEY")
     if not key:
@@ -301,7 +313,7 @@ def main() -> None:
         token = args.model_token_file.read_text().strip()
         agent = ClaudeCode(Path(args.claude).resolve(), token, args.model)
     done = asyncio.run(
-        run_task(args.server, key, args.task_id, repos, args.read_only, agent)
+        run_task(args.server, key, args.task_id, repos, args.read_only, agent, args.out)
     )
     print(json.dumps(done, indent=2))
 

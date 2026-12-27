@@ -1,0 +1,10 @@
+# User unit of the account that runs the agents (claude on atlas-xxl).
+[Unit]
+Description=DCT runner: next queued task to a draft pull request
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+ExecStart=%h/dct-runner/venv/bin/python %h/dct-runner/app/pilot/runner.py tick
+# One agent run (15 minutes at most) plus publishing
+TimeoutStartSec=25min
