@@ -132,6 +132,46 @@ def test_a_task_that_did_not_complete_is_not_published(
     assert state.tasks["t1"]["phase"] == phase
 
 
+@pytest.fixture
+def add_issue(config, repo, monkeypatch):
+    """Add an issue with the given status; returns what was sent to DCT."""
+    run(repo, "update-ref", "refs/remotes/origin/HEAD", "HEAD")
+    sent = []
+
+    def api(config, key, path, body):
+        sent.append(body)
+        return {"task_id": "t1"}
+
+    def add(status):
+        async def fluxion_issue(identifier):
+            return {"title": "Cap it", "status": status}
+
+        monkeypatch.setattr(runner, "fluxion_issue", fluxion_issue)
+        runner.add(config, "ABC-1", "o/r")
+
+    monkeypatch.setattr(runner, "api", api)
+    monkeypatch.setattr(runner, "clone_of", lambda *a: repo)
+    monkeypatch.setattr(runner, "Slack", lambda channel: Quiet())
+    return add, sent
+
+
+@pytest.mark.parametrize("status", ["Done", "Cancelled", "DONE", "cancelled"])
+def test_a_closed_issue_is_not_queued(config, add_issue, status):
+    add, sent = add_issue
+    with pytest.raises(SystemExit, match=f"ABC-1 is {status}"):
+        add(status)
+    assert not sent
+    assert not runner.State(config.state_dir).tasks
+
+
+@pytest.mark.parametrize("status", ["Backlog", "Todo", "In Progress", "In Review"])
+def test_an_open_issue_is_queued(config, add_issue, status):
+    add, sent = add_issue
+    add(status)
+    assert [task["fluxion_issue"] for task in sent] == ["ABC-1"]
+    assert runner.State(config.state_dir).tasks["t1"]["phase"] == "queued"
+
+
 def test_adding_during_a_tick_is_not_lost(config):
     running = runner.State(config.state_dir)
     running.tasks["a"] = {"phase": "running"}

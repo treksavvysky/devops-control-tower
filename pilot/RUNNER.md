@@ -23,6 +23,7 @@ python pilot/runner.py status
 
 `add` reads the issue from Fluxion and pins the repository's current commit. Only
 tasks queued with `add` are run. Adding an issue is the approval to work on it.
+`add` refuses an issue that is Done or Cancelled.
 
 | Thread says | Meaning |
 |---|---|

@@ -205,6 +205,8 @@ def add(config: Config, identifier: str, slug: str) -> str:
             f"{slug} is not set up for the runner: {', '.join(config.repos)}"
         )
     issue = asyncio.run(fluxion_issue(identifier))
+    if issue["status"].lower() in ("done", "cancelled"):
+        raise SystemExit(f"{identifier} is {issue['status']}; not queued")
     clone = clone_of(config, slug)
     commit = publish.git(clone, "rev-parse", "origin/HEAD").strip()
     task = build_task(config, slug, identifier, issue, commit)
