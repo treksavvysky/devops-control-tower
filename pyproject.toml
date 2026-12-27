@@ -47,7 +47,8 @@ croniter = "^2.0"
 structlog = "^23.2"
 rich = "^13.7"
 typer = "^0.9"
-mcp = ">=1.0"
+# mcp 2.x removed FastMCP (renamed MCPServer); stay on 1.x until mcp.py migrates
+mcp = ">=1.0,<2"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^7.4"
