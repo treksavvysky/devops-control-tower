@@ -165,8 +165,15 @@ def test_a_commit_the_source_has_only_fetched_can_be_published(repo, tmp_path):
     (repo / "later.txt").write_text("merged since\n")
     publish.git(repo, "add", "-A")
     publish.git(
-        repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-        "commit", "-q", "-m", "later",
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "later",
     )
     head = publish.git(repo, "rev-parse", "HEAD").strip()
     publish.git(clone, "fetch", "-q", "origin")
