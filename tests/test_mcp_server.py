@@ -148,7 +148,9 @@ def trace_dir():
             cfg_mod.settings = old
 
 
-def _seed_queued_task(db: Session, objective="Test objective", operation="code_change"):
+def _seed_queued_task(
+    db: Session, objective="Test objective", operation="code_change", metadata=None
+):
     """Seed a queued task with CWOM objects and return task_id."""
     result = json.loads(
         dct_enqueue_task(
@@ -157,6 +159,7 @@ def _seed_queued_task(db: Session, objective="Test objective", operation="code_c
             target_repo="testorg/test-repo",
             target_ref="main",
             time_budget_seconds=300,
+            metadata=metadata,
         )
     )
     assert result["success"], f"Enqueue failed: {result}"
@@ -417,7 +420,8 @@ class TestCompleteTask:
         )
 
         try:
-            task_id = _seed_queued_task(db)
+            # Nothing to verify, so the verdict is "pass"
+            task_id = _seed_queued_task(db, metadata={"acceptance_criteria": []})
             dct_claim_task(task_id)
             dct_report_artifact(
                 task_id=task_id,
@@ -435,10 +439,9 @@ class TestCompleteTask:
             )
 
             assert result["success"] is True
-            # Auto-approve may set done if verdict=pass
-            if result["evidence_pack"]["verdict"] == "pass":
-                assert result["review"]["status"] == "auto_approved"
-                assert result["run_status"] == "done"
+            assert result["evidence_pack"]["verdict"] == "pass"
+            assert result["review"]["status"] == "auto_approved"
+            assert result["run_status"] == "done"
         finally:
             cfg_mod.settings = old
 

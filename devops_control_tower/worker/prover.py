@@ -11,8 +11,8 @@ v0 Automated Checks:
 
 Verdict Logic:
 - FAIL: Run failed or errored
-- PARTIAL: Some evidence missing
-- PASS: All evidence present, run succeeded
+- PARTIAL: Some evidence missing or acceptance criteria unverified
+- PASS: All evidence present, nothing unverified, run succeeded
 """
 from __future__ import annotations
 
@@ -342,13 +342,17 @@ class Prover:
         elif evidence_missing:
             verdict = "partial"
             verdict_reason = f"Missing evidence: {', '.join(evidence_missing)}"
+            if checks_skipped > 0:
+                verdict_reason += f" ({checks_skipped} acceptance criteria unverified)"
+        elif checks_skipped > 0:
+            verdict = "partial"
+            verdict_reason = (
+                "All automated checks passed, but "
+                f"{checks_skipped} acceptance criteria unverified"
+            )
         else:
             verdict = "pass"
             verdict_reason = "All automated checks passed"
-            if checks_skipped > 0:
-                verdict_reason += (
-                    f" ({checks_skipped} criteria require manual/LLM verification)"
-                )
 
         return ProofResult(
             verdict=verdict,
