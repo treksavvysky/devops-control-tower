@@ -1,0 +1,10 @@
+# Started by dct-runner.service when a tick fails.
+[Unit]
+Description=Say in Slack that the DCT runner failed
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/bin:/bin
+# Optional: DCT_ALERT_MENTION=<@MEMBERID>, so the message notifies a phone
+EnvironmentFile=-%h/.config/dct-runner/alert.env
+ExecStart=/bin/sh %h/dct-runner/app/pilot/alert.sh

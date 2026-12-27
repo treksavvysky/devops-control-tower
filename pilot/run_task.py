@@ -252,6 +252,9 @@ def save(out: Path, result: sandbox.Result) -> None:
     out.mkdir(parents=True, exist_ok=True)
     for name, body in result.files.items():
         (out / Path(name).name).write_bytes(body)
+    usage = result.enforced.get("agent")
+    if usage:  # turns, duration, cost and models, for the runner's message
+        (out / "usage.json").write_text(json.dumps(usage))
 
 
 async def report(

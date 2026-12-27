@@ -1,8 +1,10 @@
 """The unattended runner and its publisher."""
 
+import io
 import json
 import subprocess
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -227,3 +229,171 @@ def test_a_commit_the_source_has_only_fetched_can_be_published(repo, tmp_path):
         "new.txt"
     ]
     assert publish.git(into, "rev-parse", "HEAD~1").strip() == head
+
+
+def test_the_task_carries_the_issues_criteria(config):
+    text = "- [ ] caps at ten\n  even after a restart\n2. logs it"
+    issue = {"title": "Cap it", "acceptanceCriteria": text}
+    task = runner.build_task(config, "o/r", "ABC-1", issue, "f" * 40)
+    assert task["acceptance_criteria"] == [
+        "caps at ten even after a restart",
+        "logs it",
+    ]
+    assert runner.criteria_of("One.\n\nTwo.") == ["One.", "Two."]
+    assert runner.criteria_of(None) == []
+
+
+def test_the_message_lists_what_nobody_checked(tmp_path):
+    (tmp_path / "report.md").write_text(
+        "Done.\n\n## Not verified\n- the live <!channel> host\n\n## Notes\n- other\n"
+    )
+    usage = {
+        "duration_ms": 90000,
+        "num_turns": 7,
+        "total_cost_usd": 0.5,
+        "models": ["m"],
+    }
+    entry = {"issue": "A-1", "pr": "u", "criteria": ["capped"], "usage": usage}
+    text = runner.card(entry, tmp_path, "CI passed")
+    assert "A-1 CI passed: u" in text
+    assert "none checked against the change:\n• capped" in text
+    assert "&lt;!channel&gt;" in text and "other" not in text
+    assert "m, 7 turns, 1.5 min, $0.50 at list price" in text
+    del entry["usage"]
+    assert "Run: not recorded" in runner.card(entry, None, "CI passed")
+
+
+def http_error(code, body):
+    return urllib.error.HTTPError("u", code, "", {}, io.BytesIO(body.encode()))
+
+
+@pytest.mark.parametrize(
+    "entry,again",
+    [
+        ({"phase": "failed"}, True),
+        ({"phase": "ready", "outcome": "closed"}, True),
+        ({"phase": "ready"}, False),
+        ({"phase": "held"}, False),
+        ({}, False),
+    ],
+)
+def test_only_an_attempt_that_came_to_nothing_is_queued_again(
+    config, monkeypatch, entry, again
+):
+    keys = []
+
+    def api(config, key, path, task):
+        keys.append(task["idempotency_key"])
+        if len(keys) == 1:
+            raise http_error(409, json.dumps({"task_id": "old"}))
+        return {"task_id": "new"}
+
+    monkeypatch.setattr(runner, "api", api)
+    state = runner.State(config.state_dir)
+    state.tasks["old"] = entry
+    task = {"idempotency_key": "k"}
+    if again:
+        assert runner.enqueue(config, state, task) == {"task_id": "new"}
+        assert keys == ["k", "k-r2"]
+    else:
+        with pytest.raises(SystemExit, match="Already queued"):
+            runner.enqueue(config, state, task)
+
+
+@pytest.mark.parametrize(
+    "state,later,outcome",
+    [
+        ("OPEN", [], None),
+        ("CLOSED", [], "closed"),
+        ("MERGED", [], "merged as is"),
+        ("MERGED", ["Merge branch 'main' into x"], "merged as is"),
+        ("MERGED", ["Fix the cap"], "merged after changes"),
+    ],
+)
+def test_what_happened_to_the_pull_request(state, later, outcome):
+    commits = [{"oid": "h", "messageHeadline": "agent"}]
+    commits += [{"oid": str(i), "messageHeadline": t} for i, t in enumerate(later)]
+    pull = {"state": state, "commits": commits}
+    assert runner.outcome_of({"head": "h"}, pull) == outcome
+    if state == "MERGED":  # the branch was rewritten
+        assert runner.outcome_of({"head": "gone"}, pull) == "merged after changes"
+
+
+def test_an_outcome_is_recorded_once_fluxion_answers(config, monkeypatch):
+    pull = {
+        "state": "MERGED",
+        "commits": [{"oid": "h", "messageHeadline": "agent"}],
+        "mergedBy": {"login": "george"},
+        "mergedAt": "2026-12-27T17:00:00Z",
+        "closedAt": "2026-12-27T17:00:00Z",
+    }
+    views, logs, down = [], [], [True]
+
+    def view(*args, **kwargs):
+        views.append(args)
+        return subprocess.CompletedProcess(args, 0, json.dumps(pull), "")
+
+    async def fluxion_issue(identifier):
+        return {"id": "i", "productId": "p"}
+
+    async def fluxion(tool, arguments):
+        if down:
+            down.pop()
+            raise RuntimeError("down")
+        logs.append((tool, arguments))
+
+    monkeypatch.setattr(subprocess, "run", view)
+    monkeypatch.setattr(runner, "fluxion_issue", fluxion_issue)
+    monkeypatch.setattr(runner, "fluxion", fluxion)
+    slack = Quiet()
+    entry = {"issue": "A-1", "pr": "u", "head": "h", "phase": "ready"}
+    runner.record_outcome(config, slack, "t1", entry)
+    assert "recorded" not in entry
+    runner.record_outcome(config, slack, "t1", entry)
+    assert entry["recorded"] is True
+    assert slack.said == ["A-1 merged as is: u"]
+    assert len(views) == 1
+    assert logs[0][0] == "create_change_log"
+    assert logs[0][1]["approvedBy"] == "george"
+
+
+def test_the_alert_is_sent_once(tmp_path):
+    sent = tmp_path / "sent"
+    fake = tmp_path / "bin" / "slack-bot"
+    fake.parent.mkdir()
+    fake.write_text(f'#!/bin/sh\necho "$3" >> {sent}\n')
+    fake.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{fake.parent}:/usr/bin:/bin"}
+    script = Path(__file__).parent.parent / "pilot" / "alert.sh"
+    for _ in range(2):
+        subprocess.run(["/bin/sh", str(script)], env=env, check=True)
+    assert len(sent.read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("figures", [True, False])
+def test_a_failed_runs_figures_are_kept(config, monkeypatch, figures):
+    monkeypatch.setattr(runner, "api", lambda *a, **k: {"status": "failed"})
+    run_dir = config.state_dir / "runs" / "t1"
+    run_dir.mkdir(parents=True)
+    usage = {"duration_ms": 1, "num_turns": 2, "total_cost_usd": 3, "models": ["m"]}
+    if figures:
+        (run_dir / "usage.json").write_text(json.dumps(usage))
+    state = runner.State(config.state_dir)
+    state.tasks["t1"] = {"issue": "A-1", "repo": "o/r", "phase": "running"}
+    slack = Quiet()
+    runner.finish(config, state, slack, "t1")
+    assert state.tasks["t1"].get("usage") == (usage if figures else None)
+    assert ("2 turns" in slack.said[0]) is figures
+
+
+def test_a_failed_github_lookup_changes_nothing(config, monkeypatch):
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "HTTP 502"),
+    )
+    entry = {"issue": "A-1", "pr": "u", "head": "h", "phase": "ready"}
+    before = dict(entry)
+    slack = Quiet()
+    runner.record_outcome(config, slack, "t1", entry)
+    assert entry == before and not slack.said

@@ -17,6 +17,7 @@ import asyncio
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,7 +47,16 @@ behaviour the issue doesn't ask for. Check that the code still matches what the 
 issue describes before you build on it.
 {tests}
 When you are done, answer in Markdown, under 300 words: what you changed and \
-why, the test result you actually saw, and anything you could not verify."""
+why, and the test result you actually saw. End with a section headed \
+"## Not verified" that lists what you could not verify."""
+
+# A task in one of these phases ended with nothing to review: it may be queued again
+RETRYABLE = ("failed", "cancelled", "refused", "publish_failed", "runner_refused")
+# Phases with a pull request waiting for George to merge or close it
+OPEN_PR = ("ready", "ci_failed", "ci_unknown")
+NOT_VERIFIED = re.compile(r"^\W*not (done or |yet )?verified", re.IGNORECASE)
+HEADING = re.compile(r"^(#|\*\*)")
+BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(?:\[[ xX]\]\s*)?")
 
 
 class Config:
@@ -147,8 +157,8 @@ def default_branch(clone: Path) -> str:
     return head.rsplit("/", 1)[-1]
 
 
-async def fluxion_issue(identifier: str) -> Dict[str, Any]:
-    """Read one issue with the Fluxion key Claude Code is configured with."""
+async def fluxion(tool: str, arguments: Dict[str, Any]) -> str:
+    """Call Fluxion with the key Claude Code is configured with."""
     from mcp import ClientSession
     from mcp.client.streamable_http import streamablehttp_client
 
@@ -157,10 +167,28 @@ async def fluxion_issue(identifier: str) -> Dict[str, Any]:
     async with streamablehttp_client(server["url"], server["headers"]) as streams:
         async with ClientSession(streams[0], streams[1]) as session:
             await session.initialize()
-            reply = await session.call_tool("read_issue", {"identifier": identifier})
+            reply = await session.call_tool(tool, arguments)
             if reply.isError:
-                raise SystemExit(f"Fluxion: {reply.content[0].text[:300]}")
-            return json.loads(reply.content[0].text)
+                raise RuntimeError(f"Fluxion: {reply.content[0].text[:300]}")
+            return reply.content[0].text
+
+
+async def fluxion_issue(identifier: str) -> Dict[str, Any]:
+    return json.loads(await fluxion("read_issue", {"identifier": identifier}))
+
+
+def criteria_of(text: Optional[str]) -> List[str]:
+    """One entry per bullet, or per line when there are no bullets."""
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    if not any(BULLET.match(line) for line in lines):
+        return [line.strip() for line in lines]
+    found: List[str] = []
+    for line in lines:
+        if BULLET.match(line):
+            found.append(BULLET.sub("", line).strip())
+        elif found:
+            found[-1] += " " + line.strip()
+    return found
 
 
 def issue_text(issue: Dict[str, Any]) -> str:
@@ -195,6 +223,8 @@ def build_task(
         "target": {"repo": slug, "ref": commit},
         "constraints": {"time_budget_seconds": BUDGET_S},
         "fluxion_issue": identifier,
+        # Without these DCT takes the title as the only criterion
+        "acceptance_criteria": criteria_of(issue.get("acceptanceCriteria")),
         "inputs": {"prompt": prompt},
     }
 
@@ -210,20 +240,41 @@ def add(config: Config, identifier: str, slug: str) -> str:
     clone = clone_of(config, slug)
     commit = publish.git(clone, "rev-parse", "origin/HEAD").strip()
     task = build_task(config, slug, identifier, issue, commit)
-    try:
-        made = api(config, config.key("SUBMITTER_KEY"), "/tasks/enqueue", task)
-    except urllib.error.HTTPError as exc:
-        raise SystemExit(
-            f"DCT refused the task: {exc.code} {exc.read().decode()[:300]}"
-        )
     state = State(config.state_dir)
+    made = enqueue(config, state, task)
     entry = state.tasks.setdefault(made["task_id"], {})
     entry.update(issue=identifier, repo=slug, phase="queued", title=issue["title"])
+    entry["criteria"] = task["acceptance_criteria"]
     Slack(config.channel).post(
         entry, f"DCT queued {identifier}: {issue['title']} ({slug} at {commit[:7]})"
     )
     state.save(made["task_id"])
     return made["task_id"]
+
+
+def enqueue(config: Config, state: State, task: Dict[str, Any]) -> Dict[str, Any]:
+    """Send the task to DCT, again under a new key if the last attempt came to nothing.
+
+    The key names the issue and commit, so without this a failed issue can't be
+    queued until the repository's main branch moves.
+    """
+    key = task["idempotency_key"]
+    for attempt in range(1, 6):
+        if attempt > 1:
+            task["idempotency_key"] = f"{key}-r{attempt}"
+        try:
+            return api(config, config.key("SUBMITTER_KEY"), "/tasks/enqueue", task)
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode()
+            if exc.code != 409:
+                raise SystemExit(f"DCT refused the task: {exc.code} {body[:300]}")
+            existing = json.loads(body)["task_id"]
+            entry = state.tasks.get(existing, {})
+            phase = entry.get("phase")
+            if phase not in RETRYABLE and entry.get("outcome") != "closed":
+                who = phase or "not by this runner"
+                raise SystemExit(f"Already queued as {existing[:8]} ({who})")
+    raise SystemExit("Five attempts at this commit came to nothing; not queued")
 
 
 def pull_request_body(entry: Dict[str, Any], task_id: str, report: str) -> str:
@@ -236,6 +287,26 @@ def pull_request_body(entry: Dict[str, Any], task_id: str, report: str) -> str:
     )
 
 
+def usage_of(run: Path) -> Optional[Dict[str, Any]]:
+    try:
+        usage = json.loads((run / "usage.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return usage if isinstance(usage, dict) else None
+
+
+def usage_line(usage: Optional[Dict[str, Any]]) -> str:
+    try:
+        return (
+            f"{', '.join(usage['models'])}, "  # type: ignore
+            f"{usage['num_turns']} turns, "  # type: ignore
+            f"{usage['duration_ms'] / 60000:.1f} min, "  # type: ignore
+            f"${usage['total_cost_usd']:.2f} at list price"  # type: ignore
+        )
+    except (TypeError, KeyError, ValueError):
+        return "not recorded"
+
+
 def finish(config: Config, state: State, slack: Slack, task_id: str) -> None:
     """Publish or report a task that has stopped running."""
     entry = state.tasks[task_id]
@@ -246,10 +317,14 @@ def finish(config: Config, state: State, slack: Slack, task_id: str) -> None:
     if status in ("queued", "running"):
         return
     name = entry["issue"]
+    usage = usage_of(config.state_dir / "runs" / task_id)
+    if usage:
+        entry["usage"] = usage
     if status != "completed":
         entry["phase"] = status
         reason = task.get("error") or "see the DCT run"
-        slack.post(entry, f"{name} {status}: {str(reason)[:500]}")
+        spent = f"\nRun: {usage_line(usage)}" if usage else ""
+        slack.post(entry, f"{name} {status}: {str(reason)[:500]}{spent}")
         return
     out = config.state_dir / "runs" / task_id
     patch = out / "changes.patch"
@@ -286,7 +361,48 @@ def finish(config: Config, state: State, slack: Slack, task_id: str) -> None:
     slack.post(entry, f"{name} draft pull request: {url}. Waiting for CI.")
 
 
-def check_ci(slack: Slack, entry: Dict[str, Any]) -> None:
+def plain(text: str) -> str:
+    """Slack reads <...> as a link or a mention."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def not_verified(report: str) -> str:
+    """The agent's own list of what it did not check."""
+    found: List[str] = []
+    inside = False
+    for line in report.splitlines():
+        if NOT_VERIFIED.match(line):
+            inside = True
+        elif inside and HEADING.match(line):
+            break
+        elif inside and line.strip():
+            found.append(line.rstrip())
+    return "\n".join(found)
+
+
+def card(entry: Dict[str, Any], run: Optional[Path], result: str) -> str:
+    """The one message to decide from. Nothing here has judged the criteria."""
+    lines = [f"{entry['issue']} {result}: {entry['pr']}"]
+    criteria = entry.get("criteria")
+    if criteria:
+        lines.append("Acceptance criteria, none checked against the change:")
+        lines += [f"• {plain(item[:300])}" for item in criteria[:10]]
+        if len(criteria) > 10:
+            lines.append(f"• and {len(criteria) - 10} more, in the issue")
+    elif criteria is not None:
+        lines.append("The issue has no acceptance criteria.")
+    report = run / "report.md" if run else None
+    if report and report.exists():
+        unsure = not_verified(report.read_text())
+        if unsure:
+            lines.append(f"The agent says it did not verify:\n{plain(unsure[:1200])}")
+        else:
+            lines.append("The agent's report has no 'Not verified' section.")
+    lines.append(f"Run: {usage_line(entry.get('usage'))}")
+    return "\n".join(lines)
+
+
+def check_ci(slack: Slack, entry: Dict[str, Any], run: Optional[Path] = None) -> None:
     """Actions runs, since the app may not read check runs."""
     done = subprocess.run(
         ["gh", "run", "list", "--repo", entry["repo"], "--commit", entry["head"]]
@@ -303,10 +419,78 @@ def check_ci(slack: Slack, entry: Dict[str, Any]) -> None:
         failed = [r["name"] for r in runs if r["conclusion"] != "success"]
         entry["phase"] = "ci_failed" if failed else "ready"
         result = f"CI failed ({', '.join(failed)})" if failed else "CI passed"
-        slack.post(entry, f"{entry['issue']} {result}: {entry['pr']}")
+        slack.post(entry, card(entry, run, result))
     elif entry["ci_checks"] >= 60:
         entry["phase"] = "ci_unknown"
         slack.post(entry, f"{entry['issue']} no CI result after an hour: {entry['pr']}")
+
+
+def outcome_of(entry: Dict[str, Any], pull: Dict[str, Any]) -> Optional[str]:
+    if pull["state"] == "CLOSED":
+        return "closed"
+    if pull["state"] != "MERGED":
+        return None
+    commits = [(c["oid"], c["messageHeadline"]) for c in pull["commits"]]
+    ids = [oid for oid, _ in commits]
+    if entry["head"] not in ids:
+        return "merged after changes"
+    later = commits[ids.index(entry["head"]) + 1 :]
+    # Bringing the branch up to date changes nothing the agent wrote
+    updates = ("Merge branch ", "Merge remote-tracking branch ")
+    as_is = all(title.startswith(updates) for _, title in later)
+    return "merged as is" if as_is else "merged after changes"
+
+
+def record_outcome(
+    config: Config, slack: Slack, task_id: str, entry: Dict[str, Any]
+) -> None:
+    """Once George merges or closes the pull request, write down which."""
+    if "outcome" not in entry:
+        done = subprocess.run(
+            ["gh", "pr", "view", entry["pr"]]
+            + ["--json", "state,commits,mergedBy,mergedAt,closedAt"],
+            capture_output=True,
+            text=True,
+        )
+        if done.returncode != 0:
+            print(f"pr: {done.stderr.strip()[:300]}", file=sys.stderr)
+            return
+        pull = json.loads(done.stdout)
+        outcome = outcome_of(entry, pull)
+        if outcome is None:
+            return
+        entry.update(
+            outcome=outcome,
+            outcome_at=pull["mergedAt"] or pull["closedAt"],
+            outcome_by=(pull["mergedBy"] or {}).get("login"),
+        )
+        slack.post(entry, f"{entry['issue']} {outcome}: {entry['pr']}")
+    try:
+        issue = asyncio.run(fluxion_issue(entry["issue"]))
+        asyncio.run(
+            fluxion(
+                "create_change_log",
+                {
+                    "type": "Decision",
+                    "issueId": issue["id"],
+                    "productId": issue["productId"],
+                    "approvedBy": entry["outcome_by"] or "not recorded",
+                    "description": (
+                        f"DCT runner: the draft pull request for {entry['issue']} "
+                        f"was {entry['outcome']} at {entry['outcome_at']}: "
+                        f"{entry['pr']} (task {task_id}). Written by the runner; "
+                        "the issue's status and criteria were not changed."
+                    ),
+                },
+            )
+        )
+        entry["recorded"] = True
+    except Exception as exc:  # retried next tick
+        entry["record_failures"] = entry.get("record_failures", 0) + 1
+        print(f"{entry['issue']} not recorded in Fluxion: {exc}", file=sys.stderr)
+        if entry["record_failures"] >= 60:
+            entry["recorded"] = False
+            slack.post(entry, f"{entry['issue']} outcome is not in Fluxion: {exc}")
 
 
 async def queued(config: Config) -> List[Dict[str, Any]]:
@@ -378,7 +562,9 @@ def tick(config: Config) -> None:
                 if entry["phase"] == "running":  # an earlier tick was cut off
                     finish(config, state, slack, task_id)
                 elif entry["phase"] == "ci":
-                    check_ci(slack, entry)
+                    check_ci(slack, entry, config.state_dir / "runs" / task_id)
+                elif entry["phase"] in OPEN_PR and entry.get("recorded") is None:
+                    record_outcome(config, slack, task_id, entry)
                 else:
                     continue
             except Exception as exc:  # one bad task must not stop the queue
@@ -413,7 +599,8 @@ def main() -> None:
         tick(config)
     else:
         for task_id, entry in State(config.state_dir).tasks.items():
-            print(task_id[:8], entry["issue"], entry["phase"], entry.get("pr", ""))
+            state = entry.get("outcome") or entry["phase"]
+            print(task_id[:8], entry["issue"], state, entry.get("pr", ""))
 
 
 if __name__ == "__main__":
