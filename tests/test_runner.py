@@ -156,3 +156,27 @@ def test_ci_result_is_reported(monkeypatch, conclusion, phase):
     entry = {"repo": "o/r", "head": "f", "ci_checks": 0, "issue": "A-1", "pr": "u"}
     runner.check_ci(Quiet(), entry)
     assert entry["phase"] == phase
+
+
+def test_a_commit_the_source_has_only_fetched_can_be_published(repo, tmp_path):
+    """The runner's clone fetches; its local branch stays where it was cloned."""
+    clone = tmp_path / "runner-clone"
+    subprocess.run(["git", "clone", "-q", str(repo), str(clone)], check=True)
+    (repo / "later.txt").write_text("merged since\n")
+    publish.git(repo, "add", "-A")
+    publish.git(
+        repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+        "commit", "-q", "-m", "later",
+    )
+    head = publish.git(repo, "rev-parse", "HEAD").strip()
+    publish.git(clone, "fetch", "-q", "origin")
+    patch = tmp_path / "change.patch"
+    patch.write_text(
+        "diff --git a/new.txt b/new.txt\nnew file mode 100644\n"
+        "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+x\n"
+    )
+    into = tmp_path / "published"
+    assert publish.commit_patch(clone, head, patch, "claude/x", "msg", into) == [
+        "new.txt"
+    ]
+    assert publish.git(into, "rev-parse", "HEAD~1").strip() == head
