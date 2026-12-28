@@ -70,6 +70,13 @@ def _error(code: str, message: str, suggestion: str = "") -> str:
     return json.dumps({"success": False, "error": err})
 
 
+def _limit_error(limit: int) -> Optional[str]:
+    """An error response if ``limit`` is outside 1 to 1000, as on the REST lists."""
+    if 1 <= limit <= 1000:
+        return None
+    return _error("INVALID_PARAMETERS", "limit must be between 1 and 1000.")
+
+
 EXECUTOR_TYPE = "mcp_agent"
 EXECUTOR_VERSION = "0.2.0"
 
@@ -216,6 +223,9 @@ def dct_list_tasks(
     limit: int = 10,
 ) -> str:
     """List tasks filtered by status and operation."""
+    limit_error = _limit_error(limit)
+    if limit_error:
+        return limit_error
     db = _get_db()
     try:
         from devops_control_tower.db.services import TaskService
@@ -1032,6 +1042,9 @@ def dct_get_audit_trail(
     limit: int = 50,
 ) -> str:
     """Get audit trail for an entity."""
+    limit_error = _limit_error(limit)
+    if limit_error:
+        return limit_error
     db = _get_db()
     try:
         from devops_control_tower.db.audit_service import AuditService
@@ -1154,6 +1167,9 @@ def dct_submit_review(
 )
 def dct_list_pending_reviews(limit: int = 10) -> str:
     """List evidence packs awaiting review."""
+    limit_error = _limit_error(limit)
+    if limit_error:
+        return limit_error
     db = _get_db()
     try:
         from devops_control_tower.db.cwom_models import (
