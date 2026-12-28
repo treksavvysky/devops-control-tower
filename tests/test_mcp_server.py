@@ -542,6 +542,40 @@ class TestEnqueueTask:
         assert r2["success"] is False
         assert r2["error"]["code"] == "IDEMPOTENCY_CONFLICT"
 
+    @pytest.mark.parametrize(
+        "refs, expected",
+        [
+            ({"target_ref": "dev"}, "dev"),
+            ({"ref": "dev"}, "dev"),
+            ({"target": {"ref": "dev"}}, "dev"),
+            ({"target_ref": "a", "ref": "b", "target": {"ref": "c"}}, "a"),
+            ({"target_ref": "main", "ref": "b", "target": {"ref": "c"}}, "main"),
+            ({"ref": "b", "target": {"ref": "c"}}, "b"),
+            ({"target_ref": "", "ref": "", "target": {"ref": "dev"}}, "dev"),
+            ({}, "main"),
+            ({"target": {}}, "main"),
+            ({"target_ref": "", "ref": "", "target": {"ref": ""}}, "main"),
+        ],
+    )
+    def test_enqueue_ref_resolution(self, db, trace_dir, refs, expected):
+        """First non-empty of target_ref, ref, target.ref; otherwise main."""
+        target = {"repo": "testorg/api", "path": "src", **refs.get("target", {})}
+        result = json.loads(
+            dct_enqueue_task(
+                objective="Resolve the target ref",
+                operation="code_change",
+                **{**refs, "target": target},
+            )
+        )
+        assert result["success"] is True, result
+
+        task = json.loads(dct_get_task(result["task_id"]))["task"]
+        assert task["target"] == {
+            "repo": "testorg/api",
+            "ref": expected,
+            "path": "src",
+        }
+
 
 # ---------------------------------------------------------------------------
 # TestObservationTools
