@@ -654,6 +654,33 @@ class TestReviewTools:
 
 
 # ---------------------------------------------------------------------------
+# TestListLimits
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        dct_list_tasks,
+        lambda **kw: dct_get_audit_trail(entity_kind="Run", entity_id="none", **kw),
+        dct_list_pending_reviews,
+    ],
+    ids=["list_tasks", "get_audit_trail", "list_pending_reviews"],
+)
+class TestListLimits:
+    @pytest.mark.parametrize("limit", [-1, 0, 1001])
+    def test_out_of_range_limit_refused(self, call, limit):
+        result = json.loads(call(limit=limit))
+        assert result["success"] is False
+        assert result["error"]["code"] == "INVALID_PARAMETERS"
+
+    @pytest.mark.parametrize("limit", [1, 1000])
+    def test_limit_on_bounds_accepted(self, call, limit):
+        result = json.loads(call(limit=limit))
+        assert result["success"] is True
+
+
+# ---------------------------------------------------------------------------
 # TestFullWorkflow
 # ---------------------------------------------------------------------------
 

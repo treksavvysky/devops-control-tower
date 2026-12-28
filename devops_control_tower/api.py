@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
 import structlog
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -259,8 +259,8 @@ async def list_events(
     status: Optional[str] = None,
     event_type: Optional[str] = None,
     priority: Optional[str] = None,
-    limit: int = 100,
-    offset: int = 0,
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
     """List events with optional filtering."""
@@ -528,8 +528,8 @@ async def list_tasks(
     operation: Optional[str] = None,
     requester_kind: Optional[str] = None,
     target_repo: Optional[str] = None,
-    limit: int = 100,
-    offset: int = 0,
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
     """List tasks with optional filtering."""

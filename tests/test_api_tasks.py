@@ -636,3 +636,24 @@ class TestGetTaskById:
 
         # queued_at should also be present
         assert data["queued_at"] is not None
+
+
+@pytest.mark.parametrize("path", ["/tasks", "/events"])
+class TestListPageBounds:
+    """GET /tasks and GET /events bound limit and offset like the CWOM lists."""
+
+    @pytest.mark.parametrize(
+        "params", [{"limit": -1}, {"limit": 0}, {"limit": 1001}, {"offset": -1}]
+    )
+    def test_out_of_range_returns_422(self, path, params):
+        """Values outside the bounds are rejected."""
+        response = client.get(path, params=params)
+        assert response.status_code == 422
+
+    @pytest.mark.parametrize(
+        "params", [{}, {"limit": 1}, {"limit": 1000}, {"offset": 0}, {"offset": 5}]
+    )
+    def test_defaults_and_valid_values_accepted(self, path, params):
+        """Defaults and values on the bounds still work."""
+        response = client.get(path, params=params)
+        assert response.status_code == 200
