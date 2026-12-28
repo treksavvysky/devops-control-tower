@@ -49,8 +49,13 @@ TYPE_KEYWORDS = {
 
 
 # A version or date such as 1.1, v2.0.1 or 2026-01-12 is one word, and so is C++.
-# Otherwise punctuation and "_" separate words.
-_WORD = re.compile(r"[^\W_]*\d(?:[._:-]\d+)+|[^\W_]+(?:[+#]+(?![^\W_]))?")
+# Otherwise punctuation and "_" separate words. A single number before a date is its
+# own word: 3-2026-12-28 is 3 and 2026-12-28, but 1.3-2026-12-28 stays one word.
+_WORD = re.compile(
+    r"[^\W_]*\d(?=[_-]\d{4}[_-][01]\d[_-][0-3]\d(?!\d))"
+    r"|[^\W_]*\d(?:[._:-]\d+)+"
+    r"|[^\W_]+(?:[+#]+(?![^\W_]))?"
+)
 
 
 def _words(text: str) -> List[str]:

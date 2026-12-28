@@ -88,6 +88,9 @@ def test_unrelated_artifact_is_not_evidence(requirement, type):
         ("report-1.1.md", "Final report-1.1.md"),
         ("scan 2026-01-12", "scan-2026-01-12.json"),
         ("Phase 1 step 2", "phase_1_step_2.log"),
+        # A number followed by a date
+        ("Run 3 log", "run-3-2026-12-28.log"),
+        ("Run 3 log", "run_3_2026_12_28.log"),
         ("the", "The"),  # same title, although no meaningful word
     ],
 )
@@ -111,6 +114,11 @@ def test_title_match(requirement, title):
         ("scan_2026_01_12", "scan_2026_12_01"),
         ("Phase 1 step 1", "Phase 1 step 2"),
         ("Phase 1 step 2", "Phase 2 step 1"),
+        ("report 1.1", "report-1.0.md"),
+        ("Run 3 log", "run-4-2026-12-03.log"),
+        ("Run 3 log", "run-13-2026-12-28.log"),
+        ("Run 3 log", "run-1.3-2026-12-28.log"),
+        ("Run 3 log", "run-3.2026.12.28.log"),  # may be a version
         ("C++ output", "C compiler output"),
     ],
 )
