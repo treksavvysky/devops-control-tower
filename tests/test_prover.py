@@ -1,17 +1,17 @@
-"""Verdict logic of the prover (DEVOPS-CON-27)."""
+"""Verdict logic of the prover (DEVOPS-CON-27) and evidence matching (DEVOPS-CON-30)."""
 
 import pytest
 
-from devops_control_tower.db.cwom_models import CWOMRunModel
+from devops_control_tower.db.cwom_models import CWOMArtifactModel, CWOMRunModel
 from devops_control_tower.worker.prover import Prover
 
 
-def _evaluate(status="done", failure=None, criteria=(), evidence=()):
+def _evaluate(status="done", failure=None, criteria=(), evidence=(), artifacts=()):
     return Prover()._evaluate(
         run=CWOMRunModel(status=status, failure=failure),
         acceptance_criteria=list(criteria),
         evidence_requirements=list(evidence),
-        artifacts=[],
+        artifacts=list(artifacts),
     )
 
 
@@ -42,3 +42,108 @@ def test_missing_evidence_reason_also_counts_unverified():
 )
 def test_failure_is_fail_even_with_unverified_criteria(run):
     assert _evaluate(criteria=["a"], **run).verdict == "fail"
+
+
+def _artifact(title, type="report", media_type=None):
+    return CWOMArtifactModel(
+        title=title, type=type, media_type=media_type, uri=f"file:///{title}"
+    )
+
+
+def _assert_missing(requirement, artifact):
+    result = _evaluate(evidence=[requirement], artifacts=[artifact])
+    assert result.verdict == "partial"
+    assert result.evidence_missing == [requirement]
+    assert not result.evidence_collected[0].found
+
+
+def _assert_found(requirement, artifact, notes):
+    result = _evaluate(evidence=[requirement], artifacts=[artifact])
+    assert result.verdict == "pass"
+    assert result.evidence_missing == []
+    assert result.evidence_collected[0].artifact_uri == artifact.uri
+    assert result.evidence_collected[0].notes == f"{notes}: {artifact.title}"
+
+
+@pytest.mark.parametrize("type", ["log", "trace"])
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "Signed approval from a second reviewer",
+        "Screenshot of a deployed page",
+        "Migration log",
+    ],
+)
+def test_unrelated_artifact_is_not_evidence(requirement, type):
+    _assert_missing(requirement, _artifact("Execution trace log", type))
+
+
+@pytest.mark.parametrize(
+    "requirement, title",
+    [
+        ("Stub Output", "stub output"),
+        ("container-report.json", "container-report.json"),
+        ("Log of the migration", "Database migration log"),
+        ("migration log", "migration_log.txt"),
+        ("report-1.1.md", "Final report-1.1.md"),
+        ("scan 2026-01-12", "scan-2026-01-12.json"),
+        ("Phase 1 step 2", "phase_1_step_2.log"),
+        ("the", "The"),  # same title, although no meaningful word
+    ],
+)
+def test_title_match(requirement, title):
+    _assert_found(requirement, _artifact(title), "Matched artifact")
+
+
+@pytest.mark.parametrize(
+    "requirement, title",
+    [
+        ("port", "container-report.json"),  # only inside another word
+        ("coverage report", "container-report.json"),  # one word of two
+        ("of the", "State of the system"),  # no meaningful word
+        ("", "Execution trace log"),
+        # Another version, date or number
+        ("report-1.1.md", "report-1.0.md"),
+        ("report-1.1.md", "report-2.1.md"),
+        ("report-1.1.md", "report-1.1.2.md"),
+        ("release-notes-v1.2.md", "release-notes-v2.1.md"),
+        ("scan-2026-01-12.json", "scan-2026-12-01.json"),
+        ("scan_2026_01_12", "scan_2026_12_01"),
+        ("Phase 1 step 1", "Phase 1 step 2"),
+        ("Phase 1 step 2", "Phase 2 step 1"),
+        ("C++ output", "C compiler output"),
+    ],
+)
+def test_partial_title_match_is_missing(requirement, title):
+    _assert_missing(requirement, _artifact(title))
+
+
+@pytest.mark.parametrize(
+    "requirement, type, media_type",
+    [
+        ("pytest output", "log", "text/plain"),
+        ("Screenshot of a deployed page", "binary", "image/png"),
+        ("Updated README", "doc", "text/markdown"),
+    ],
+)
+def test_type_match_says_so(requirement, type, media_type):
+    _assert_found(
+        requirement,
+        _artifact("Attachment", type, media_type),
+        "Matched by artifact type only",
+    )
+
+
+@pytest.mark.parametrize(
+    "requirement, type, media_type",
+    [
+        ("pytest output", "trace", None),  # an execution trace is no test output
+        ("Screenshot of a deployed page", "binary", "application/zip"),
+        ("Screenshot of a deployed page", "binary", None),
+        ("Screenshot of the test page", "log", None),  # names two kinds
+        ("Latest numbers", "log", None),  # "test" only inside a word
+        ("Docker digest", "doc", None),  # "doc" only inside a word
+    ],
+)
+def test_type_that_does_not_fit_is_missing(requirement, type, media_type):
+    _assert_missing(requirement, _artifact("Attachment", type, media_type))
