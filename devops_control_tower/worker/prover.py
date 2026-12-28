@@ -48,9 +48,30 @@ TYPE_KEYWORDS = {
 }
 
 
-def _words(text: str) -> Set[str]:
-    """Split text into lowercase whole words; punctuation and "_" separate."""
-    return set(re.findall(r"[^\W_]+", text.lower()))
+# A version or date such as 1.1, v2.0.1 or 2026-01-12 is one word, and so is C++.
+# Otherwise punctuation and "_" separate words.
+_WORD = re.compile(r"[^\W_]*\d(?:[._:-]\d+)+|[^\W_]+(?:[+#]+(?![^\W_]))?")
+
+
+def _words(text: str) -> List[str]:
+    """Split text into lowercase whole words, in order."""
+    return _WORD.findall(text.lower())
+
+
+def _title_fits(requirement: str, title: str) -> bool:
+    """Whether the title has every meaningful word of the requirement. Words
+    with digits must also follow each other in the same order, so "Phase 1
+    step 2" is not "Phase 2 step 1"."""
+    wanted, present = _words(requirement), _words(title)
+    meaningful = set(wanted) - STOP_WORDS
+    if not meaningful or not meaningful <= set(present):
+        return False
+    numbers = [w for w in wanted if re.search(r"\d", w)]
+    in_title = [w for w in present if re.search(r"\d", w)]
+    return any(
+        in_title[i : i + len(numbers)] == numbers
+        for i in range(len(in_title) - len(numbers) + 1)
+    )
 
 
 def _match_by_type(
@@ -309,16 +330,15 @@ class Prover:
                 found_artifact = artifact_map[req_lower]
 
             # Check for a title with all meaningful words of the requirement
-            req_words = _words(requirement) - STOP_WORDS
-            if not found_artifact and req_words:
+            if not found_artifact:
                 for title, artifact in artifact_map.items():
-                    if req_words <= _words(title):
+                    if _title_fits(requirement, title):
                         found_artifact = artifact
                         break
 
             # Check for type matches (e.g., "pytest output" -> "log" type)
             if not found_artifact:
-                found_artifact = _match_by_type(req_words, artifacts)
+                found_artifact = _match_by_type(set(_words(requirement)), artifacts)
                 matched_by = "Matched by artifact type only"
 
             if found_artifact:

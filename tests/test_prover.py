@@ -85,6 +85,9 @@ def test_unrelated_artifact_is_not_evidence(requirement, type):
         ("container-report.json", "container-report.json"),
         ("Log of the migration", "Database migration log"),
         ("migration log", "migration_log.txt"),
+        ("report-1.1.md", "Final report-1.1.md"),
+        ("scan 2026-01-12", "scan-2026-01-12.json"),
+        ("Phase 1 step 2", "phase_1_step_2.log"),
         ("the", "The"),  # same title, although no meaningful word
     ],
 )
@@ -99,6 +102,16 @@ def test_title_match(requirement, title):
         ("coverage report", "container-report.json"),  # one word of two
         ("of the", "State of the system"),  # no meaningful word
         ("", "Execution trace log"),
+        # Another version, date or number
+        ("report-1.1.md", "report-1.0.md"),
+        ("report-1.1.md", "report-2.1.md"),
+        ("report-1.1.md", "report-1.1.2.md"),
+        ("release-notes-v1.2.md", "release-notes-v2.1.md"),
+        ("scan-2026-01-12.json", "scan-2026-12-01.json"),
+        ("scan_2026_01_12", "scan_2026_12_01"),
+        ("Phase 1 step 1", "Phase 1 step 2"),
+        ("Phase 1 step 2", "Phase 2 step 1"),
+        ("C++ output", "C compiler output"),
     ],
 )
 def test_partial_title_match_is_missing(requirement, title):
