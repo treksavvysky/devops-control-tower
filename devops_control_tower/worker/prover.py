@@ -17,10 +17,11 @@ Verdict Logic:
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Set
 
 from sqlalchemy.orm import Session
 
@@ -35,6 +36,40 @@ from ..db.models import TaskModel
 from .storage import TraceStore
 
 logger = logging.getLogger(__name__)
+
+# Words that say nothing about which artifact a requirement asks for
+STOP_WORDS = frozenset("a an and by for from in of on the to with".split())
+
+# Requirement words that allow a match by artifact type instead of title
+TYPE_KEYWORDS = {
+    "log": frozenset({"test", "tests", "pytest"}),
+    "binary": frozenset({"screenshot", "screenshots", "image", "images"}),
+    "doc": frozenset({"doc", "docs", "document", "documentation", "readme"}),
+}
+
+
+def _words(text: str) -> Set[str]:
+    """Split text into lowercase whole words; punctuation and "_" separate."""
+    return set(re.findall(r"[^\W_]+", text.lower()))
+
+
+def _match_by_type(
+    req_words: Set[str], artifacts: List[CWOMArtifactModel]
+) -> Optional[CWOMArtifactModel]:
+    """Find an artifact whose type fits the one kind the requirement names."""
+    types = [t for t, keywords in TYPE_KEYWORDS.items() if req_words & keywords]
+    if len(types) != 1:
+        return None  # no kind named, or unclear which one is meant
+    for artifact in artifacts:
+        if artifact.type != types[0]:
+            continue
+        # "binary" covers any file; only an image can be a screenshot
+        if artifact.type == "binary" and not (artifact.media_type or "").startswith(
+            "image/"
+        ):
+            continue
+        return artifact
+    return None
 
 
 @dataclass
@@ -261,36 +296,30 @@ class Prover:
 
         # Check 3: Evidence requirements
         artifact_map = {a.title.lower(): a for a in artifacts}
-        artifact_types = {a.type: a for a in artifacts}
 
         for i, requirement in enumerate(evidence_requirements):
             req_lower = requirement.lower()
 
-            # Try to match by title or type keywords
+            # Try to match by title, then by type
             found_artifact = None
+            matched_by = "Matched artifact"
 
             # Check exact title match
             if req_lower in artifact_map:
                 found_artifact = artifact_map[req_lower]
 
-            # Check for keyword matches
-            if not found_artifact:
+            # Check for a title with all meaningful words of the requirement
+            req_words = _words(requirement) - STOP_WORDS
+            if not found_artifact and req_words:
                 for title, artifact in artifact_map.items():
-                    # Simple keyword matching
-                    if any(word in title for word in req_lower.split()):
+                    if req_words <= _words(title):
                         found_artifact = artifact
                         break
 
             # Check for type matches (e.g., "pytest output" -> "log" type)
             if not found_artifact:
-                if "test" in req_lower or "pytest" in req_lower:
-                    found_artifact = artifact_types.get("log") or artifact_types.get(
-                        "trace"
-                    )
-                elif "screenshot" in req_lower or "image" in req_lower:
-                    found_artifact = artifact_types.get("binary")
-                elif "doc" in req_lower or "readme" in req_lower:
-                    found_artifact = artifact_types.get("doc")
+                found_artifact = _match_by_type(req_words, artifacts)
+                matched_by = "Matched by artifact type only"
 
             if found_artifact:
                 evidence_collected.append(
@@ -300,7 +329,7 @@ class Prover:
                         found=True,
                         artifact_uri=found_artifact.uri,
                         artifact_type=found_artifact.type,
-                        notes=f"Matched artifact: {found_artifact.title}",
+                        notes=f"{matched_by}: {found_artifact.title}",
                     )
                 )
                 checks_passed += 1
