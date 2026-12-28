@@ -1231,7 +1231,7 @@ def dct_enqueue_task(
     type: Optional[str] = None,
     target_repo: Optional[str] = None,
     repo: Optional[str] = None,
-    target_ref: str = "main",
+    target_ref: Optional[str] = None,
     ref: Optional[str] = None,
     target_path: str = "",
     path: Optional[str] = None,
@@ -1273,13 +1273,15 @@ def dct_enqueue_task(
 
         # Resolve target repo, ref, path
         actual_repo = target_repo or repo
-        actual_ref = target_ref or ref or "main"
+        actual_ref = target_ref or ref
         actual_path = target_path or path or ""
 
         if isinstance(target, dict):
             actual_repo = actual_repo or target.get("repo") or target.get("repository")
-            actual_ref = actual_ref or target.get("ref") or actual_ref
+            actual_ref = actual_ref or target.get("ref")
             actual_path = actual_path or target.get("path") or actual_path
+
+        actual_ref = actual_ref or "main"
 
         if not actual_repo:
             return _error(
