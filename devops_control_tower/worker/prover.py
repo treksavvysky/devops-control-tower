@@ -21,7 +21,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Optional, Set
+from typing import List, Optional, Set, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -69,10 +69,42 @@ def _words(text: str) -> List[str]:
     return _WORD.findall(text.lower())
 
 
-def _qualified_terms(words: List[str], qualifier: str) -> Set[str]:
-    """First word after each qualifier, skipping articles."""
-    terms = [w for w in words if w not in {"a", "an", "the"}]
-    return {word for prev, word in zip(terms, terms[1:]) if prev == qualifier}
+def _choices(words: List[str]) -> Set[Tuple[str, str]]:
+    """Explicit alternatives in evidence titles, e.g. sign out or plan B."""
+    return {
+        (key, label)
+        for key, label in zip(words, words[1:])
+        if (key in {"sign", "opt"} and label in {"in", "out"})
+        or (key == "plan" and len(label) == 1)
+    }
+
+
+def _features(words: List[str]) -> Tuple[Set[str], Set[str]]:
+    """Terms in with/without phrases. Mixed signals are ambiguous."""
+    positive: Set[str] = set()
+    negative: Set[str] = set()
+    group = None
+    for word in words:
+        if word == "with":
+            group = positive
+        elif word == "without" or (word == "no" and group is positive):
+            group = negative
+        elif word == "but":
+            group = None
+        elif group is not None and word not in STOP_WORDS:
+            group.add(word)
+    return positive, negative
+
+
+def _conflicts(wanted: List[str], present: List[str]) -> bool:
+    """Reject an explicit contradiction even when the type alone fits."""
+    offered = _choices(present)
+    for key, _ in _choices(wanted) - offered:
+        if any(other == key for other, _ in offered):
+            return True
+    need, exclude = _features(wanted)
+    included, absent = _features(present)
+    return bool(need & absent or exclude & included)
 
 
 def _title_fits(requirement: str, title: str) -> bool:
@@ -88,11 +120,8 @@ def _title_fits(requirement: str, title: str) -> bool:
     pairs = TITLE_PAIRS.intersection(zip(wanted, wanted[1:]))
     if pairs and not pairs.issubset(zip(present, present[1:])):
         return False
-    # A TLS report can satisfy "report with TLS", but "report without TLS"
-    # explicitly contradicts it. Only handle the named adjacent terms.
-    if "with" in wanted and "without" in present:
-        if _qualified_terms(wanted, "with") & _qualified_terms(present, "without"):
-            return False
+    if _conflicts(wanted, present):
+        return False
     numbers = [w for w in wanted if re.search(r"\d", w)]
     in_title = [w for w in present if re.search(r"\d", w)]
     return any(
@@ -102,9 +131,10 @@ def _title_fits(requirement: str, title: str) -> bool:
 
 
 def _match_by_type(
-    req_words: Set[str], artifacts: List[CWOMArtifactModel]
+    wanted: List[str], artifacts: List[CWOMArtifactModel]
 ) -> Optional[CWOMArtifactModel]:
     """Find an artifact whose type fits the one kind the requirement names."""
+    req_words = set(wanted)
     # CWOM has separate dataset and container_image kinds. A word like
     # "test" in "test dataset" or "image" in "container image digest" is
     # insufficient to infer a log or picture. Require a title in such cases.
@@ -126,6 +156,8 @@ def _match_by_type(
         return None  # no kind named, or unclear which one is meant
     for artifact in artifacts:
         if artifact.type != types[0]:
+            continue
+        if _conflicts(wanted, _words(artifact.title)):
             continue
         # "binary" covers any file; only an image can be a screenshot
         if artifact.type == "binary":
@@ -381,7 +413,7 @@ class Prover:
 
             # Check for type matches (e.g., "pytest output" -> "log" type)
             if not found_artifact:
-                found_artifact = _match_by_type(set(_words(requirement)), artifacts)
+                found_artifact = _match_by_type(_words(requirement), artifacts)
                 matched_by = "Matched by artifact type only"
 
             if found_artifact:

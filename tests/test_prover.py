@@ -291,3 +291,64 @@ def test_with_feature_is_not_met_by_without_that_feature(requirement, title):
 )
 def test_with_does_not_require_a_literal_preposition(requirement, title):
     _assert_found(requirement, _artifact(title), "Matched artifact")
+
+
+@pytest.mark.parametrize(
+    "requirement, wrong, compatible, kind, media",
+    [
+        ("Sign-in screenshot", "Sign-out page", "Sign-in page", "binary", "IMAGE/JPEG"),
+        ("Opt-in screenshot", "Opt-out form", "Opt-in form", "binary", "Image/PNG"),
+        (
+            "Plan A test results",
+            "Plan B test results",
+            "Plan A run",
+            "log",
+            "text/plain",
+        ),
+        (
+            "Test report with TLS",
+            "Test report without TLS",
+            "Test log with TLS",
+            "log",
+            "text/plain",
+        ),
+        ("Screenshot with TLS", "Without TLS", "Home with TLS", "binary", "Image/PNG"),
+        (
+            "Screenshot without passwords",
+            "With passwords",
+            "Without passwords",
+            "binary",
+            "Image/PNG",
+        ),
+        ("Opt-out document", "Opt-in", "Opt-out", "doc", "text/plain"),
+        ("Plan B document", "Plan A", "Plan B", "doc", "text/plain"),
+    ],
+)
+def test_conflicting_title_cannot_win_by_type(
+    requirement, wrong, compatible, kind, media
+):
+    bad = _artifact(wrong, kind, media)
+    good = _artifact(compatible, kind, media)
+    _assert_missing(requirement, bad)
+    _assert_found(requirement, good, "Matched by artifact type only")
+    for artifacts in ([bad, good], [good, bad]):
+        result = _evaluate(evidence=[requirement], artifacts=artifacts)
+        assert result.verdict == "pass"
+        assert result.evidence_collected[0].artifact_uri == good.uri
+    exact = _artifact(requirement, kind, media)
+    result = _evaluate(evidence=[requirement], artifacts=[bad, good, exact])
+    assert result.evidence_collected[0].artifact_uri == exact.uri
+    assert result.evidence_collected[0].notes == f"Matched artifact: {requirement}"
+
+
+@pytest.mark.parametrize(
+    "requirement, title",
+    [
+        ("Report with TLS", "Report without valid TLS"),
+        ("Report with TLS", "Report with no TLS"),
+        ("Report with TLS", "Report with TLS without TLS"),
+        ("Report with TLS", "Report with TLS without TLS errors"),
+    ],
+)
+def test_negated_or_ambiguous_feature_needs_clearer_title(requirement, title):
+    _assert_missing(requirement, _artifact(title))
