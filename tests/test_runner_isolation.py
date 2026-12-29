@@ -42,7 +42,16 @@ def rig(tmp_path, monkeypatch):
         state.tasks[task["task_id"]]["phase"] = "failed"
 
     async def queued(config):
-        return [{"task_id": name, "target_repo": "example/repo"} for name in waiting]
+        return [
+            dict(
+                task_id=name,
+                target_repo="example/repo",
+                status="queued",
+                operation="code_change",
+                queued_at="2026-01-01 00:00:00",
+            )
+            for name in waiting
+        ]
 
     monkeypatch.setattr(runner, "queued", queued)
     monkeypatch.setattr(runner, "run_one", dispatch)
@@ -203,7 +212,14 @@ def test_dct_and_local_authorization_must_agree(rig, monkeypatch, change):
     rig.put("b", record())
 
     async def queue(config):
-        task = dict(task_id="a", target_repo="example/repo", fluxion_issue="OPS-1")
+        task = dict(
+            task_id="a",
+            target_repo="example/repo",
+            fluxion_issue="OPS-1",
+            status="queued",
+            operation="code_change",
+            queued_at="2026-01-01 00:00:00",
+        )
         return [dict(task, **change), dict(task, task_id="b")]
 
     monkeypatch.setattr(runner, "queued", queue)

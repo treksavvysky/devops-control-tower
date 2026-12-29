@@ -25,6 +25,34 @@ python pilot/runner.py status
 tasks queued with `add` are run. Adding an issue is the approval to work on it.
 `add` refuses an issue that is Done or Cancelled.
 
+### When the queue fills
+
+The MCP list includes only the 100 newest queued code changes. It also checks
+for expired claims. The runner still makes that call once per tick. If the
+page is full it checks up to eight missing, locally approved task IDs with
+individual DCT reads, each with a three-second socket timeout. It checks
+the task ID, queued status, operation, Fluxion issue, configured repository
+and full commit saved by `add` before considering any such task. It starts
+at most one task from the visible page and these lookups together, oldest
+queue time first within that set. Times are compared as instants, treating
+SQLite timestamps without offsets as UTC. There is no global ordering
+guarantee. For new approvals, the executor checks the task again before
+checkout and claim. A final mismatch stops the attempt. Reconcile any
+refusal against DCT and the original approval before authorizing a retry.
+
+If more than eight local IDs need checking, `queue.after` in the state
+directory records where to resume. It affects ordering only. If it cannot
+be saved the runner signals a partial tick and checks the first batch.
+Resolve the file or directory fault before relying on rotation.
+
+A failed lookup, inconsistent reply or older off-page record without a
+saved commit triggers the existing partial-tick alert. A healthy neighbor
+can still run. Old records on the original page keep their original checks.
+Compare the affected ID with DCT, the original approval and the pinned
+revision before taking action. A server row without a local record, including
+one left after a missing enqueue reply, does not authorize execution. Never
+invent a pin, remove history or submit under a different key to force a retry.
+
 | Thread says | Meaning |
 |---|---|
 | queued, running | Waiting for the timer, or the agent is at work |
@@ -41,6 +69,40 @@ at most once in six hours. It can't report a stopped timer or a dead host.
 One task at a time, at most 15 minutes, 100 model calls. Runs draw on the model
 token's subscription. The pull request's description is the agent's own report,
 not a verified result. There is no second-agent review yet.
+
+## When old PRs accumulate
+
+The timer allows 25 minutes for an entire tick. The execution budget for one
+new task is 15 minutes. Serial follow-up on all earlier PRs can use up the
+service window before the runner even asks for new work.
+
+The runner first recovers any task saved as running. For routine records it
+starts at most 24 observations per tick and starts no more once 90 seconds
+have elapsed in that pass. This includes CI polls, open PR follow-up and
+pending draft lookups where supported. Calls in progress can finish. The
+limits reserve time for the existing queue checks and publication. They do
+not enforce a wall-clock deadline on an execution, publication or tick.
+No timer, task budget or selection rule changes.
+
+Before each observation, the runner atomically saves its task ID in
+`follow.after` in the state directory. This file only sets the starting point
+for the next pass. After interruption the next ID in lexical order goes
+first, wrapping at the end. A stable backlog of 101 items needs five passes
+if all 24 slots fit each time. A deferred CI check consumes no poll. Delays
+can extend the 60-poll window and defer notices. Inspect the PR directly
+when a decision cannot wait.
+
+A scheduled record this version cannot handle, such as a publication hold
+left by a newer runner, uses a turn and signals a partial tick. Preserve the
+hold and reconcile the versions. A cursor save that crosses the limit
+defers the read and restores the previous position when possible.
+
+An unreadable or unwritable cursor causes a partial tick and a journal
+message. The bounded pass can still run and the queue is still checked.
+Rotation may stall until the problem is resolved. Inspect the state
+directory and preserve any damaged file before repair. Never edit a task
+record to advance the cursor. The separate `queue.after` cursor covers
+approved tasks outside the MCP page.
 
 ## Partial progress and recovery
 
