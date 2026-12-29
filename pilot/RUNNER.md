@@ -42,6 +42,24 @@ One task at a time, at most 15 minutes, 100 model calls. Runs draw on the model
 token's subscription. The pull request's description is the agent's own report,
 not a verified result. There is no second-agent review yet.
 
+## Partial progress and recovery
+
+If a task file is unreadable or missing required fields, `status` lists the
+usable records and exits nonzero. `tick` leaves the file alone, continues
+follow-up and can start one other approved task before failing for the existing
+alert. A queued task whose repository or supplied Fluxion identifier differs
+from the local record also stays put. Check the user service journal for the
+affected filename or ID. Match it against DCT and the original approval before
+repairing the state. Never delete the record to force a retry. `add` requires
+readable history because it decides whether an earlier attempt can be retried.
+
+Each GitHub CI or PR lookup has a 15-second subprocess timeout. A failed PR
+lookup leaves the outcome pending. Failed, malformed and pending CI reads each
+use one poll. After 60 polls without a usable result the saved phase becomes
+`ci_unknown` and the runner attempts one notice. Check GitHub for the exact
+commit before relying on it. Sixty polls can take longer than an hour.
+A runner restart between posting and saving can repeat a notice.
+
 ## Install (runner account)
 
 ```bash
