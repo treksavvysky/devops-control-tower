@@ -176,3 +176,43 @@ def test_optional_usage_cannot_hide_an_agent_failure(models, expected):
     run_task.ClaudeCode._read_reply(result)
     assert result.collect_error == "output limit; the agent failed: failed"
     assert result.enforced["agent"]["models"] == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"is_error":true,"result":"failed","is_error":false}',
+        '{"is_error":false,"result":"ok","is_error":true}',
+        '{"is_error":false,"result":"a","result":"b"}',
+        '{"is_error":false,"result":"ok","modelUsage":{"a":{},"a":{}}}',
+        json.dumps({"is_error": False, "result": chr(0xD800)}),
+        json.dumps({"is_error": True, "result": chr(0xDFFF)}),
+        '{"result":"ok","is_error":false,"total_cost_usd":NaN}',
+        '{"result":"ok","is_error":false,"total_cost_usd":1e9999}',
+        '{"result":"failed","is_error":true}\n{"result":"ok","is_error":false}',
+        '{"result":"ok","is_error":false}\n  {"result":"lost","is_error":true}',
+    ],
+)
+def test_incoherent_cli_results_cannot_certify_a_patch(raw):
+    result = sandbox.Result(0, False, True, 0.25, raw, False, {PATCH: DELTA}, "limit")
+    run_task.ClaudeCode._read_reply(result)
+    assert result.collect_error == "limit; the agent gave no readable reply"
+    assert "report.md" not in result.files
+    assert result.files[PATCH] == DELTA  # still available for diagnosis
+
+
+def test_truncated_log_cannot_certify_a_patch_even_if_a_reply_is_visible():
+    raw = json.dumps({"is_error": False, "result": "done"})
+    result = sandbox.Result(0, False, True, 0.25, raw, True, {PATCH: DELTA}, None)
+    run_task.ClaudeCode._read_reply(result)
+    assert result.collect_error and "report.md" not in result.files
+
+
+def test_cli_text_preserves_unicode_and_allows_preceding_diagnostics():
+    text = "One" + chr(0x2028) + "two " + chr(0x1F331)
+    report = json.dumps({"is_error": False, "result": text}, ensure_ascii=False)
+    raw = 'warning\n{"diagnostic":"ok"}\n' + report + "\n"
+    result = sandbox.Result(0, False, True, 0.25, raw, False, {PATCH: DELTA}, None)
+    run_task.ClaudeCode._read_reply(result)
+    assert not result.collect_error
+    assert result.files["report.md"] == text.encode("utf-8")

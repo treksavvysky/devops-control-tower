@@ -42,7 +42,10 @@ An empty or missing edit produces a failed result and no patch. The
 container report preserves the error. The executor keeps zero-byte output
 sizes in the report, omits those empty uploads and reports a collection
 failure if no earlier error explained them. When collection and the agent
-both fail, the report keeps both reasons. Give each standalone run a new
+both fail, the report keeps both reasons. The pilot requires one complete
+JSON result with a text report and a boolean error flag. Duplicate fields,
+ambiguous replies and truncated logs fail the task. A failed run can still
+retain its patch for diagnosis. Give each standalone run a new
 `--out` directory. The executor leaves files from earlier runs alone.
 
 Use `--read-only PATH` to give the agent the project's test tools, such as a virtual environment and the Python it was made from.

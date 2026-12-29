@@ -117,13 +117,29 @@ class ClaudeCode:
             previous = result.collect_error
             result.collect_error = f"{previous}; {reason}" if previous else reason
 
-        replies = [line for line in result.log.splitlines() if line.startswith("{")]
+        def unique_fields(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError("duplicate CLI field")
+            return fields
+
         try:
-            reply = json.loads(replies[-1])
+            if result.log_truncated:
+                raise ValueError("incomplete CLI log")
+            # --output-format json gives one result alongside diagnostics.
+            # Split on physical lines. A literal U+2028 is legal JSON text.
+            objects = (
+                json.loads(line, object_pairs_hook=unique_fields)
+                for line in result.log.split("\n")
+                if line.lstrip().startswith("{")
+            )
+            (reply,) = (obj for obj in objects if "result" in obj or "is_error" in obj)
             text, failed = reply["result"], reply["is_error"]
             if not isinstance(text, str) or not isinstance(failed, bool):
                 raise ValueError("invalid result or is_error")
-        except (IndexError, KeyError, ValueError):
+            # Validate the report and usage metadata before saving either.
+            json.dumps(reply, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (KeyError, ValueError, RecursionError):
             failure("the agent gave no readable reply")
             return
         keep = ("num_turns", "duration_ms", "total_cost_usd", "permission_denials")
