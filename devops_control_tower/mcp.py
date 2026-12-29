@@ -24,7 +24,7 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import BeforeValidator
+from pydantic import BeforeValidator, WithJsonSchema
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,12 @@ EXECUTOR_VERSION = "0.2.0"
 # (such as Optional[str]), FastMCP parses JSON text into an object, which then
 # fails validation. This type reaches the tool unchanged; null means "".
 RawText = Annotated[str, BeforeValidator(lambda v: "" if v is None else v)]
+
+# Keep advertising JSON null as an allowed input too. A string "null" is
+# a literal branch or idempotency key, and must survive FastMCP parsing.
+NullableRawText = Annotated[
+    RawText, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
+]
 
 
 def _actor_id() -> Optional[str]:
@@ -1231,8 +1237,8 @@ def dct_enqueue_task(
     type: Optional[str] = None,
     target_repo: Optional[str] = None,
     repo: Optional[str] = None,
-    target_ref: Optional[str] = None,
-    ref: Optional[str] = None,
+    target_ref: NullableRawText = "",
+    ref: NullableRawText = "",
     target_path: str = "",
     path: Optional[str] = None,
     target: Optional[Dict[str, Any]] = None,
@@ -1240,7 +1246,7 @@ def dct_enqueue_task(
     priority: str = "P2",
     acceptance_criteria: Optional[List[str]] = None,
     context_summary: Optional[str] = None,
-    idempotency_key: Optional[str] = None,
+    idempotency_key: NullableRawText = "",
     create_cwom: bool = True,
     inputs: Optional[Dict[str, Any]] = None,
     payload: Optional[Dict[str, Any]] = None,
@@ -1257,7 +1263,7 @@ def dct_enqueue_task(
     try:
         from devops_control_tower.cwom.task_adapter import task_to_cwom
         from devops_control_tower.db.audit_service import AuditService
-        from devops_control_tower.db.services import TaskService
+        from devops_control_tower.db.services import TaskService, enqueue_transaction
         from devops_control_tower.policy import PolicyError
         from devops_control_tower.policy import evaluate as evaluate_policy
         from devops_control_tower.schemas.task_v1 import TaskCreateV1
@@ -1273,15 +1279,22 @@ def dct_enqueue_task(
 
         # Resolve target repo, ref, path
         actual_repo = target_repo or repo
-        actual_ref = target_ref or ref
+        nested_ref = None
         actual_path = target_path or path or ""
 
         if isinstance(target, dict):
             actual_repo = actual_repo or target.get("repo") or target.get("repository")
-            actual_ref = actual_ref or target.get("ref")
+            nested_ref = target.get("ref")
             actual_path = actual_path or target.get("path") or actual_path
 
-        actual_ref = actual_ref or "main"
+        actual_ref = "main"
+        for candidate in (target_ref, ref, nested_ref):
+            # target.ref can be untyped. Preserve schema validation for it.
+            if isinstance(candidate, str) and candidate.isspace():
+                continue
+            if candidate:
+                actual_ref = candidate
+                break
 
         if not actual_repo:
             return _error(
@@ -1332,57 +1345,55 @@ def dct_enqueue_task(
             return _error(e.code, e.message)
 
         # Persist task
-        task_service = TaskService(db)
-        create_result = task_service.create_task(normalized, trace_id=trace_id)
-        db_task = create_result.task
+        with enqueue_transaction(db) as writes:
+            task_service = TaskService(writes)
+            create_result = task_service.create_task(normalized, trace_id=trace_id)
+            db_task = create_result.task
 
-        if not create_result.created:
-            return _error(
-                "IDEMPOTENCY_CONFLICT",
-                f"Task with idempotency_key '{idempotency_key}' already exists.",
-                f"Existing task ID: {db_task.id}",
+            if not create_result.created:
+                return _error(
+                    "IDEMPOTENCY_CONFLICT",
+                    f"Task with idempotency_key '{idempotency_key}' already exists.",
+                    f"Existing task ID: {db_task.id}",
+                )
+
+            # Audit
+            audit = AuditService(writes)
+            audit.log_create(
+                entity_kind="Task",
+                entity_id=str(db_task.id),
+                after=db_task.to_dict(),
+                actor_kind=_actor_kind(),
+                actor_id=actor,
+                note="Task created via MCP dct_enqueue_task",
+                trace_id=trace_id,
             )
 
-        # Audit
-        audit = AuditService(db)
-        audit.log_create(
-            entity_kind="Task",
-            entity_id=str(db_task.id),
-            after=db_task.to_dict(),
-            actor_kind=_actor_kind(),
-            actor_id=actor,
-            note="Task created via MCP dct_enqueue_task",
-            trace_id=trace_id,
-        )
+            if task_service.update_task_status(str(db_task.id), "queued") is None:
+                raise RuntimeError("Task disappeared before queueing")
 
-        task_service.update_task_status(str(db_task.id), "queued")
+            # Create CWOM objects
+            cwom_data = None
+            if create_cwom:
+                cwom_result = task_to_cwom(task_spec, writes)
+                db_task.cwom_issue_id = cwom_result.issue.id
 
-        # Create CWOM objects
-        cwom_data = None
-        if create_cwom:
-            cwom_result = task_to_cwom(task_spec, db)
-            db_task.cwom_issue_id = cwom_result.issue.id
-            db.commit()
-            db.refresh(db_task)
+                cwom_data = {
+                    "repo_id": cwom_result.repo.id,
+                    "issue_id": cwom_result.issue.id,
+                    "context_packet_id": cwom_result.context_packet.id,
+                    "constraint_snapshot_id": cwom_result.constraint_snapshot.id,
+                }
 
-            cwom_data = {
-                "repo_id": cwom_result.repo.id,
-                "issue_id": cwom_result.issue.id,
-                "context_packet_id": cwom_result.context_packet.id,
-                "constraint_snapshot_id": cwom_result.constraint_snapshot.id,
+            result = {
+                "task_id": str(db_task.id),
+                "trace_id": trace_id,
+                "status": "queued",
             }
-        else:
-            db.commit()
+            if cwom_data:
+                result["cwom"] = cwom_data
 
-        result = {
-            "task_id": str(db_task.id),
-            "trace_id": trace_id,
-            "status": "queued",
-        }
-        if cwom_data:
-            result["cwom"] = cwom_data
-
-        return _success(**result)
+            return _success(**result)
 
     except Exception as exc:
         db.rollback()

@@ -1,0 +1,236 @@
+"""DEVOPS-CON-35/37. Inspect durable state outside each enqueue request."""
+
+import asyncio
+import json
+
+import pytest
+from sqlalchemy import event, func, select
+
+from devops_control_tower import mcp
+from devops_control_tower.api import app
+from devops_control_tower.db import base
+from devops_control_tower.db.audit_service import AuditService
+from devops_control_tower.db.cwom_models import CWOMContextPacketModel, CWOMRepoModel
+from devops_control_tower.db.models import TaskModel
+from tests.test_lease_fencing import backend  # noqa: F401
+
+TASK = dict(
+    objective="Check the target branch",
+    operation="analysis",
+    target={"repo": "testorg/sample"},
+    idempotency_key="enqueue-1",
+)
+
+
+def _mcp(**args):
+    # Exercise FastMCP's JSON preprocessing and parameter validation, not just
+    # the Python function. The tool returns JSON text as MCP content.
+    content, _ = asyncio.run(mcp.server.call_tool("dct_enqueue_task", {**TASK, **args}))
+    return json.loads(content[0].text)
+
+
+@pytest.fixture
+def sessions(backend, monkeypatch):  # noqa: F811
+    factory = backend["SM"]
+
+    def request_db():
+        with factory() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, base.get_db, request_db)
+    return factory
+
+
+@pytest.fixture(params=["mcp", "rest"])
+def enqueue(request, sessions):
+    if request.param == "mcp":
+        return _mcp
+
+    client = request.getfixturevalue("client")
+
+    def rest(**args):
+        payload = {**TASK, "requested_by": {"id": "ignored", "kind": "agent"}, **args}
+        response = client.post("/tasks/enqueue", json=payload)
+        return {
+            "success": response.status_code == 201,
+            "http_status": response.status_code,
+            **response.json(),
+        }
+
+    return rest
+
+
+def _counts(sessions):
+    with sessions() as db:
+        return {
+            table.name: db.scalar(select(func.count()).select_from(table))
+            for table in base.Base.metadata.tables.values()
+        }
+
+
+@pytest.mark.parametrize(
+    "refs, expected",
+    [
+        ({"target_ref": "null"}, "null"),
+        ({"target_ref": "null", "ref": "other"}, "null"),
+        ({"ref": "null"}, "null"),
+        ({"target": {"repo": "testorg/sample", "ref": "null"}}, "null"),
+        ({"target_ref": None, "ref": None}, "main"),
+        ({"target_ref": "  release  "}, "  release  "),
+        ({"target": {"repo": "testorg/sample", "ref": None}}, "main"),
+        ({}, "main"),
+        ({"target_ref": "  ", "ref": "release"}, "release"),
+        ({"ref": "\t", "target": {"repo": "testorg/sample", "ref": "v1"}}, "v1"),
+        ({"target": {"repo": "testorg/sample", "ref": "\u2003 "}}, "main"),
+        ({"target_ref": "main", "ref": "release"}, "main"),
+    ],
+)
+def test_ref_over_fastmcp(sessions, refs, expected):
+    result = _mcp(**refs)
+    assert result["success"], result
+    with sessions() as db:
+        assert db.query(TaskModel).one().target_ref == expected
+        assert db.query(CWOMContextPacketModel).one().meta["task_ref"] == expected
+
+
+@pytest.mark.parametrize(
+    "ref", ["dev", "x" * 200, "ø" * 256], ids=["dev", "long", "unicode-limit"]
+)
+def test_task_ref_does_not_set_repo_default(sessions, enqueue, ref):
+    result = enqueue(target={"repo": "testorg/sample", "ref": ref})
+    assert result["success"], result
+    with sessions() as db:
+        task = db.query(TaskModel).one()
+        assert task.target_ref == ref
+        assert task.status == "queued" and task.queued_at
+        assert task.cwom_issue_id == result["cwom"]["issue_id"]
+        assert db.query(CWOMRepoModel).one().default_branch == "main"
+        assert db.query(CWOMContextPacketModel).one().meta["task_ref"] == ref
+
+
+def test_blank_ref_does_not_replace_an_existing_repo_default(sessions, enqueue):
+    assert enqueue(idempotency_key="first")["success"]
+    with sessions() as db:
+        db.query(CWOMRepoModel).one().default_branch = "stable"
+        db.commit()
+    result = enqueue(target={"repo": "testorg/sample", "ref": "   "})
+    assert result["success"], result
+    with sessions() as db:
+        assert db.query(CWOMRepoModel).one().default_branch == "stable"
+        assert db.get(TaskModel, result["task_id"]).target_ref == "main"
+        packet = db.get(CWOMContextPacketModel, result["cwom"]["context_packet_id"])
+        assert packet.meta["task_ref"] == "main"
+
+
+def test_overlong_ref_rejected_before_writes(sessions, enqueue):
+    assert not enqueue(target={"repo": "testorg/sample", "ref": "ø" * 257})["success"]
+    assert not any(_counts(sessions).values())
+
+
+@pytest.mark.parametrize("stage", ["Task", "ConstraintSnapshot", "ContextPacket"])
+def test_failed_write_leaves_no_orphans_and_retry_works(
+    sessions, enqueue, monkeypatch, stage
+):
+    # Preserve a previous successful request. Retrying a lost success reply
+    # with its original key must still report a conflict, not queue twice.
+    assert enqueue(idempotency_key="previous")["success"]
+    before = _counts(sessions)
+    calls = []
+    method = "log_create" if stage == "Task" else "log_link"
+    original = getattr(AuditService, method)
+
+    def fail(self, **kwargs):
+        if kwargs.get("linked_kind", kwargs["entity_kind"]) == stage:
+            calls.append(stage)
+            raise RuntimeError("injected audit failure")
+        return original(self, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AuditService, method, fail)
+        result = enqueue(target={"repo": "testorg/second"})
+    assert calls == [stage]
+    assert not result["success"], result
+    assert _counts(sessions) == before
+    retry = enqueue(target={"repo": "testorg/second"})
+    assert retry["success"], retry
+    after = _counts(sessions)
+    assert after["tasks"] == 2
+    duplicate = enqueue(target={"repo": "testorg/second"})
+    assert not duplicate["success"]
+    if "http_status" in duplicate:
+        assert duplicate["http_status"] == 409
+        assert duplicate["task_id"] == retry["task_id"]
+    else:
+        assert duplicate["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+        assert retry["task_id"] in duplicate["error"]["suggestion"]
+    assert _counts(sessions) == after
+
+
+def test_failure_at_commit_rolls_back_even_the_final_link(sessions, enqueue):
+    observed = []
+
+    def fail(db):
+        with sessions() as other:
+            linked = db.query(TaskModel).one().cwom_issue_id is not None
+            observed.append((linked, other.query(TaskModel).count()))
+        raise RuntimeError("injected before commit")
+
+    event.listen(sessions, "before_commit", fail)
+    try:
+        assert not enqueue()["success"]
+    finally:
+        event.remove(sessions, "before_commit", fail)
+    assert observed == [(True, 0)]
+    assert not any(_counts(sessions).values())
+    assert enqueue()["success"]
+
+
+@pytest.mark.parametrize("cwom", [False, True])
+def test_mcp_result_construction_is_inside_transaction(sessions, monkeypatch, cwom):
+    def fail(**_):
+        raise ValueError("injected result failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mcp, "_success", fail)
+        result = _mcp(create_cwom=cwom)
+    assert result["error"]["code"] == "ENQUEUE_TASK_ERROR"
+    assert not any(_counts(sessions).values())
+    assert _mcp(create_cwom=cwom)["success"]
+
+
+def test_mcp_retry_preserves_literal_null_idempotency_key(sessions):
+    first = _mcp(idempotency_key="null", create_cwom=False)
+    duplicate = _mcp(idempotency_key="null", create_cwom=False)
+    assert first["success"]
+    assert duplicate["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    assert first["task_id"] in duplicate["error"]["suggestion"]
+    with sessions() as db:
+        assert db.query(TaskModel).one().idempotency_key == "null"
+    assert _mcp(idempotency_key=None)["success"]
+    assert _mcp(idempotency_key=None)["success"]
+
+
+def test_another_request_cannot_see_or_commit_an_inflight_task(tmp_path, monkeypatch):
+    # Use the configured file SQLite engine. Test fixtures sharing the same
+    # in-memory connection cannot model concurrent request isolation.
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/queue.db")
+    monkeypatch.setattr(base, "_engine", None)
+    engine = base.get_engine()
+    base.Base.metadata.create_all(engine)
+    sessions = base.get_session_local()
+    monkeypatch.setattr(mcp, "_get_db", sessions)
+    seen = []
+
+    def fail(self, **kwargs):
+        with sessions() as other:
+            seen.append(other.query(TaskModel).count())
+            other.commit()
+        raise RuntimeError("injected creation failure")
+
+    monkeypatch.setattr(AuditService, "log_create", fail)
+    try:
+        assert _mcp()["error"]["code"] == "ENQUEUE_TASK_ERROR"
+        assert seen == [0]
+        assert not any(_counts(sessions).values())
+    finally:
+        engine.dispose()

@@ -131,6 +131,8 @@ def task_to_cwom(
         # Derive name from slug (e.g., "myorg/my-repo" -> "my-repo")
         repo_name = repo_slug.split("/")[-1] if "/" in repo_slug else repo_slug
 
+        # A task can target any tag, commit or branch. Keep RepoCreate's
+        # default and record the actual ref on the context packet below.
         repo_create = RepoCreate(
             name=repo_name,
             slug=repo_slug,
@@ -138,7 +140,6 @@ def task_to_cwom(
                 system="dct",  # Created via DCT task system
                 external_id=repo_slug,
             ),
-            default_branch=repo_ref,
         )
         repo = repo_service.create(repo_create, **audit_as)
 
@@ -224,7 +225,10 @@ def task_to_cwom(
     issue = issue_service.create(issue_create, **audit_as)
 
     # Link constraint snapshot to issue
-    issue_service.link_constraint_snapshot(issue.id, constraint_snapshot.id, **audit_as)
+    if not issue_service.link_constraint_snapshot(
+        issue.id, constraint_snapshot.id, **audit_as
+    ):
+        raise RuntimeError("Could not link the issue to its constraint snapshot")
 
     # 4. Create ContextPacket
     context_service = ContextPacketService(db)
@@ -260,7 +264,8 @@ def task_to_cwom(
     context_packet = context_service.create(context_create, **audit_as)
 
     # Link context packet to issue
-    issue_service.link_context_packet(issue.id, context_packet.id, **audit_as)
+    if not issue_service.link_context_packet(issue.id, context_packet.id, **audit_as):
+        raise RuntimeError("Could not link the issue to its context packet")
 
     return CWOMObjects(
         repo=repo,

@@ -120,6 +120,22 @@ Before persistence, tasks are normalized:
 
 ---
 
+## Enqueue consistency
+
+The MCP tool `dct_enqueue_task` takes the first nonblank ref from `target_ref`,
+`ref`, then `target.ref`, falling back to `main`. JSON null skips a candidate.
+The string `"null"` selects the literal branch. A task ref belongs to the task
+and its context packet. Newly recorded repositories use the schema default
+`main` until configured separately.
+
+Both REST and MCP build their replies inside the transaction that queues the task,
+records the audit trail and optionally creates and links the CWOM objects. A
+failed write or reply construction rolls those changes back. A lost connection
+after commit can still hide success from the caller. Supply an `idempotency_key`
+and retry with the same key to recover the existing task ID on conflict.
+
+---
+
 ## Policy Error Codes
 
 | Code | HTTP Status | Description |

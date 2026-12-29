@@ -3,9 +3,10 @@ Database services for DevOps Control Tower.
 """
 
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, Union
 
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
@@ -286,6 +287,24 @@ class AgentService:
 
         self.db.commit()
         return agent
+
+
+@contextmanager
+def enqueue_transaction(owner: Session) -> Iterator[Session]:
+    """Keep task, audit and CWOM writes private until the reply is built.
+
+    The existing services commit individually when called on their own.
+    Joining the request's connection in rollback-only mode lets them flush
+    and refresh as usual, but only the outer session can commit the transaction.
+    """
+    with owner.begin():
+        with Session(
+            bind=owner.connection(),
+            autoflush=False,
+            join_transaction_mode="rollback_only",
+        ) as writes:
+            yield writes
+            writes.flush()  # include the final task -> CWOM issue link
 
 
 class TaskService:

@@ -25,7 +25,7 @@ from .cwom.task_adapter import task_to_cwom
 from .data.models.events import Event, EventPriority, EventTypes
 from .db.audit_service import AuditService
 from .db.base import get_db, init_database
-from .db.services import EventService, TaskService, WorkflowService
+from .db.services import EventService, TaskService, WorkflowService, enqueue_transaction
 from .gpt_openapi import build_gpt_openapi_spec
 from .policy import PolicyError
 from .policy import evaluate as evaluate_policy
@@ -391,6 +391,8 @@ async def enqueue_task(
             id=caller.identity,
             label=canonical_task.requested_by.label,
         )
+        if canonical_task.target.ref.isspace():
+            canonical_task.target.ref = "main"
         normalized_task = evaluate_policy(canonical_task)
     except PolicyError as e:
         logger.warning(
@@ -403,109 +405,110 @@ async def enqueue_task(
 
     # Step 2: Persist the normalized task with trace_id (atomic with CWOM)
     try:
-        task_service = TaskService(db)
-        create_result = task_service.create_task(normalized_task, trace_id=trace_id)
-        db_task = create_result.task
+        with enqueue_transaction(db) as writes:
+            task_service = TaskService(writes)
+            create_result = task_service.create_task(normalized_task, trace_id=trace_id)
+            db_task = create_result.task
+            task_id = str(db_task.id)
 
-        # Check for idempotency hit - return 409 Conflict with existing task
-        if not create_result.created:
-            logger.info(
-                "idempotency_hit",
-                trace_id=trace_id,
-                task_id=str(db_task.id),
-                idempotency_key=normalized_task.idempotency_key,
-            )
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "status": "conflict",
-                    "task_id": str(db_task.id),
-                    "trace_id": db_task.trace_id,
-                    "message": "Task with this idempotency_key already exists",
-                    "task": db_task.to_dict(),
-                },
-            )
-
-        logger.info("task_created", trace_id=trace_id, task_id=str(db_task.id))
-
-        # Audit log: record task creation
-        audit_service = AuditService(db)
-        audit_service.log_create(
-            entity_kind="Task",
-            entity_id=str(db_task.id),
-            after=db_task.to_dict(),
-            actor_kind=normalized_task.requested_by.kind,
-            actor_id=normalized_task.requested_by.id,
-            note="Task created via /tasks/enqueue",
-            trace_id=trace_id,
-        )
-
-        # For v0 spine, we create the DB row and immediately mark it as queued
-        task_service.update_task_status(str(db_task.id), "queued")
-        logger.info("task_queued", trace_id=trace_id, task_id=str(db_task.id))
-
-        # Audit log: record status change to queued
-        audit_service.log_status_change(
-            entity_kind="Task",
-            entity_id=str(db_task.id),
-            old_status="pending",
-            new_status="queued",
-            actor_kind="system",
-            actor_id="task-enqueue",
-            trace_id=trace_id,
-        )
-
-        # Step 3: Create CWOM objects (atomic - rollback task if CWOM fails)
-        cwom_objects = None
-        if create_cwom:
-            try:
-                cwom_result = task_to_cwom(canonical_task, db)
-                # Link the Task to the CWOM Issue
-                db_task.cwom_issue_id = cwom_result.issue.id
-                db.commit()
-                db.refresh(db_task)
-
-                cwom_objects = {
-                    "repo_id": cwom_result.repo.id,
-                    "issue_id": cwom_result.issue.id,
-                    "context_packet_id": cwom_result.context_packet.id,
-                    "constraint_snapshot_id": cwom_result.constraint_snapshot.id,
-                }
+            # Check for idempotency hit - return 409 Conflict with existing task
+            if not create_result.created:
                 logger.info(
-                    "cwom_objects_created",
+                    "idempotency_hit",
                     trace_id=trace_id,
-                    task_id=str(db_task.id),
-                    cwom=cwom_objects,
+                    task_id=task_id,
+                    idempotency_key=normalized_task.idempotency_key,
                 )
-            except Exception as e:
-                # Atomic: rollback task creation if CWOM fails
-                logger.error(
-                    "cwom_creation_failed_rollback",
-                    trace_id=trace_id,
-                    task_id=str(db_task.id),
-                    error=str(e),
-                )
-                db.rollback()
-                raise HTTPException(
-                    status_code=500,
-                    detail=(
-                        "Failed to create CWOM objects (task rolled back): " f"{str(e)}"
-                    ),
+                return JSONResponse(
+                    status_code=409,
+                    content={
+                        "status": "conflict",
+                        "task_id": task_id,
+                        "trace_id": db_task.trace_id,
+                        "message": "Task with this idempotency_key already exists",
+                        "task": db_task.to_dict(),
+                    },
                 )
 
-        response = {
-            "status": "success",
-            "task_id": str(db_task.id),
-            "trace_id": trace_id,
-            "message": "Task enqueued successfully",
-            "task": db_task.to_dict(),
-        }
+            logger.info("task_created", trace_id=trace_id, task_id=task_id)
 
-        if cwom_objects:
-            response["cwom"] = cwom_objects
+            # Audit log: record task creation
+            audit_service = AuditService(writes)
+            audit_service.log_create(
+                entity_kind="Task",
+                entity_id=task_id,
+                after=db_task.to_dict(),
+                actor_kind=normalized_task.requested_by.kind,
+                actor_id=normalized_task.requested_by.id,
+                note="Task created via /tasks/enqueue",
+                trace_id=trace_id,
+            )
 
-        logger.info("task_enqueue_complete", trace_id=trace_id, task_id=str(db_task.id))
-        return JSONResponse(status_code=201, content=response)
+            # For v0 spine, we create the DB row and immediately mark it as queued
+            if task_service.update_task_status(task_id, "queued") is None:
+                raise RuntimeError("Task disappeared before queueing")
+            logger.info("task_queued", trace_id=trace_id, task_id=task_id)
+
+            # Audit log: record status change to queued
+            audit_service.log_status_change(
+                entity_kind="Task",
+                entity_id=task_id,
+                old_status="pending",
+                new_status="queued",
+                actor_kind="system",
+                actor_id="task-enqueue",
+                trace_id=trace_id,
+            )
+
+            # Step 3: Create CWOM objects (atomic - rollback task if CWOM fails)
+            cwom_objects = None
+            if create_cwom:
+                try:
+                    cwom_result = task_to_cwom(canonical_task, writes)
+                    # Link the Task to the CWOM Issue
+                    db_task.cwom_issue_id = cwom_result.issue.id
+
+                    cwom_objects = {
+                        "repo_id": cwom_result.repo.id,
+                        "issue_id": cwom_result.issue.id,
+                        "context_packet_id": cwom_result.context_packet.id,
+                        "constraint_snapshot_id": cwom_result.constraint_snapshot.id,
+                    }
+                    logger.info(
+                        "cwom_objects_created",
+                        trace_id=trace_id,
+                        task_id=task_id,
+                        cwom=cwom_objects,
+                    )
+                except Exception as e:
+                    # Atomic: rollback task creation if CWOM fails
+                    logger.error(
+                        "cwom_creation_failed_rollback",
+                        trace_id=trace_id,
+                        task_id=task_id,
+                        error=str(e),
+                    )
+                    raise HTTPException(
+                        status_code=500,
+                        detail=(
+                            "Failed to create CWOM objects (task rolled back): "
+                            f"{str(e)}"
+                        ),
+                    )
+
+            response = {
+                "status": "success",
+                "task_id": task_id,
+                "trace_id": trace_id,
+                "message": "Task enqueued successfully",
+                "task": db_task.to_dict(),
+            }
+
+            if cwom_objects:
+                response["cwom"] = cwom_objects
+
+            logger.info("task_enqueue_complete", trace_id=trace_id, task_id=task_id)
+            return JSONResponse(status_code=201, content=response)
 
     except HTTPException:
         raise

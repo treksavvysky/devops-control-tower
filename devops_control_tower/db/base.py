@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import QueuePool, StaticPool
 
 
 class Base(DeclarativeBase):
@@ -70,11 +70,17 @@ def get_engine() -> Engine:
     database_url = get_database_url()
 
     if database_url.startswith("sqlite"):
-        # SQLite configuration for development/testing
+        # A single connection is needed for in-memory SQLite. Sharing it for
+        # file databases lets a second session commit a half-finished enqueue.
+        url = make_url(database_url)
+        memory = (
+            url.database in (None, "", ":memory:", "file::memory:")
+            or url.query.get("mode") == "memory"
+        )
         _engine = create_engine(
             database_url,
             connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
+            poolclass=StaticPool if memory else QueuePool,
         )
     else:
         # PostgreSQL configuration for production
