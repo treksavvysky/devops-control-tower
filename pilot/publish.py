@@ -9,7 +9,7 @@ from __future__ import annotations
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import List, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 REFUSED_DIRS = (".github",)
 REFUSED_NAMES = (".gitmodules", ".gitattributes")
@@ -87,12 +87,15 @@ def publish(
     branch: str,
     title: str,
     body: str,
+    before_push: Optional[Callable[[str], None]] = None,
 ) -> Tuple[str, str]:
     """Push ``branch`` and open a draft pull request. Returns (address, commit)."""
     with tempfile.TemporaryDirectory(prefix="dct-publish-") as tmp:
         tree = Path(tmp, "tree")
         commit_patch(source, commit, patch, branch, title, tree)
         head = git(tree, "rev-parse", "HEAD").strip()
+        if before_push is not None:
+            before_push(head)
         git(tree, "push", "-q", f"https://github.com/{slug}.git", f"HEAD:{branch}")
     done = subprocess.run(
         ["gh", "pr", "create", "--draft", "--repo", slug, "--head", branch]

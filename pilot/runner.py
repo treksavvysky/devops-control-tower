@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
+import draft_receipts  # noqa: E402
 import publish  # noqa: E402
 
 CONFIG = Path("~/.config/dct-runner/config.json").expanduser()
@@ -169,10 +170,41 @@ async def fluxion(tool: str, arguments: Dict[str, Any]) -> str:
     async with streamablehttp_client(server["url"], server["headers"]) as streams:
         async with ClientSession(streams[0], streams[1]) as session:
             await session.initialize()
-            reply = await session.call_tool(tool, arguments)
-            if reply.isError:
-                raise RuntimeError(f"Fluxion: {reply.content[0].text[:300]}")
-            return reply.content[0].text
+            # Older servers silently ignore extra arguments. Do not send them
+            # a write that we intend to retry by key.
+            if tool == "create_change_log" and (
+                not arguments.get("requestKey") or not await offers_receipts(session)
+            ):
+                reply = None
+            else:
+                reply = await session.call_tool(tool, arguments)
+    # Raise outside the transports so their task groups preserve the reason.
+    if reply is None:
+        raise RuntimeError("Fluxion does not advertise keyed receipts")
+    if reply.isError:
+        raise RuntimeError(f"Fluxion: {reply.content[0].text[:300]}")
+    if tool == "create_change_log":
+        if len(reply.content) == 1 and reply.content[0].type == "text":
+            receipt = re.fullmatch(
+                r"Successfully registered Change Control audit log ID "
+                r"([A-Za-z0-9][A-Za-z0-9._:-]*) for type: Decision\.",
+                reply.content[0].text,
+            )
+            if receipt:
+                return receipt[1]
+        raise RuntimeError("Fluxion returned no unambiguous Decision receipt")
+    return reply.content[0].text
+
+
+async def offers_receipts(session: Any) -> bool:
+    keys = [
+        t.inputSchema.get("properties", {}).get("requestKey")
+        for t in (await session.list_tools()).tools
+        if t.name == "create_change_log"
+    ]
+    return (
+        len(keys) == 1 and isinstance(keys[0], dict) and keys[0].get("type") == "string"
+    )
 
 
 async def fluxion_issue(identifier: str) -> Dict[str, Any]:
@@ -337,12 +369,25 @@ def finish(config: Config, state: State, slack: Slack, task_id: str) -> None:
     slug = entry["repo"]
     clone = clone_of(config, slug)
     report = out / "report.md"
-    branch = f"claude/dct-{name.lower()}-{task_id[:8]}"
+    branch = draft_receipts.branch_for(name, task_id)
+
+    def prepare(head: str) -> None:
+        # From this point only an observed receipt can release the hold.
+        entry.update(
+            phase="held",
+            pending_draft=dict(
+                task=task_id, repo=slug, branch=branch, base=base, head=head, probes=0
+            ),
+        )
+        state.save(task_id)
+
     try:
+        base = default_branch(clone)
         url, head = publish.publish(
             source=clone,
             slug=slug,
-            base=default_branch(clone),
+            base=base,
+            before_push=prepare,
             commit=task["target"]["ref"],
             patch=patch,
             branch=branch,
@@ -351,16 +396,50 @@ def finish(config: Config, state: State, slack: Slack, task_id: str) -> None:
                 entry, task_id, report.read_text() if report.exists() else ""
             ),
         )
+        if not draft_receipts.valid_url(slug, url):
+            raise ValueError("no canonical draft URL")
     except publish.Refused as exc:
         entry["phase"] = "refused"
         slack.post(entry, f"{name} not published: {exc}. Patch kept at {patch}")
         return
     except Exception as exc:
+        if "pending_draft" in entry:
+            print(f"{name} draft unconfirmed, checking next tick", file=sys.stderr)
+            return
         entry["phase"] = "publish_failed"
         slack.post(entry, f"{name} could not be published: {exc}. Patch at {patch}")
         return
+    follow_draft(slack, entry, url, head)
+
+
+def follow_draft(slack: Slack, entry: Dict[str, Any], url: str, head: str) -> None:
+    del entry["pending_draft"]
     entry.update(phase="ci", pr=url, head=head, ci_checks=0)
-    slack.post(entry, f"{name} draft pull request: {url}. Waiting for CI.")
+    slack.post(entry, f"{entry['issue']} draft pull request: {url}. Waiting for CI.")
+
+
+def recover_draft(config: Config, state: State, slack: Slack, task_id: str) -> None:
+    entry = state.tasks[task_id]
+    intent = entry["pending_draft"]
+    if entry["phase"] == "held" and draft_receipts.valid_intent(
+        intent, task_id, entry, config.repos
+    ):
+        # Even interruption during the lookup must consume the attempt.
+        intent["probes"] += 1
+        state.save(task_id)
+        header = publish.quiet(pull_request_body(entry, task_id, "")).splitlines()[0]
+        url = draft_receipts.lookup(intent, header)
+        if url:
+            follow_draft(slack, entry, url, intent["head"])
+            return
+        if intent["probes"] < draft_receipts.PROBES:
+            return
+    entry.update(phase="held", draft_alerted=True)
+    slack.post(
+        entry,
+        f"{entry['issue']} publication uncertain. Reconcile task {task_id} "
+        "with GitHub before retrying. The patch is kept on the runner.",
+    )
 
 
 def plain(text: str) -> str:
@@ -452,9 +531,17 @@ def outcome_of(entry: Dict[str, Any], pull: Dict[str, Any]) -> Optional[str]:
 
 
 def record_outcome(
-    config: Config, slack: Slack, task_id: str, entry: Dict[str, Any]
+    config: Config,
+    slack: Slack,
+    task_id: str,
+    entry: Dict[str, Any],
+    state: Optional[State] = None,
 ) -> None:
     """Once George merges or closes the pull request, write down which."""
+    key = f"dct-outcome-v1:{task_id}"
+    new_observation = not any(
+        k in entry for k in ("outcome", "record_failures", "outcome_key")
+    )
     if "outcome" not in entry:
         done = subprocess.run(
             ["gh", "pr", "view", entry["pr"]]
@@ -475,32 +562,50 @@ def record_outcome(
             outcome_by=(pull["mergedBy"] or {}).get("login"),
         )
         slack.post(entry, f"{entry['issue']} {outcome}: {entry['pr']}")
-    try:
-        issue = asyncio.run(fluxion_issue(entry["issue"]))
-        asyncio.run(
-            fluxion(
-                "create_change_log",
-                {
-                    "type": "Decision",
-                    "issueId": issue["id"],
-                    "productId": issue["productId"],
-                    "approvedBy": entry["outcome_by"] or "not recorded",
-                    "description": (
-                        f"DCT runner: the draft pull request for {entry['issue']} "
-                        f"was {entry['outcome']} at {entry['outcome_at']}: "
-                        f"{entry['pr']} (task {task_id}). Written by the runner; "
-                        "the issue's status and criteria were not changed."
-                    ),
-                },
-            )
+    if new_observation:
+        entry["outcome_key"] = key
+    if entry.get("outcome_key") != key:
+        entry["recorded"] = False
+        slack.post(
+            entry,
+            f"{entry['issue']} reconcile prior decision in Fluxion before retrying",
         )
+        return
+    if state is not None:
+        state.save(task_id)
+    try:
+        receipt = asyncio.run(asyncio.wait_for(log_outcome(task_id, entry), timeout=15))
+        entry["outcome_receipt"] = receipt
         entry["recorded"] = True
     except Exception as exc:  # retried next tick
         entry["record_failures"] = entry.get("record_failures", 0) + 1
-        print(f"{entry['issue']} not recorded in Fluxion: {exc}", file=sys.stderr)
+        print(f"{entry['issue']} Fluxion receipt unconfirmed: {exc}", file=sys.stderr)
         if entry["record_failures"] >= 60:
             entry["recorded"] = False
-            slack.post(entry, f"{entry['issue']} outcome is not in Fluxion: {exc}")
+            slack.post(
+                entry,
+                f"{entry['issue']} Check Fluxion for task {task_id} before retrying.",
+            )
+
+
+async def log_outcome(task_id: str, entry: Dict[str, Any]) -> str:
+    issue = await fluxion_issue(entry["issue"])
+    return await fluxion(
+        "create_change_log",
+        {
+            "requestKey": entry["outcome_key"],
+            "type": "Decision",
+            "issueId": issue["id"],
+            "productId": issue["productId"],
+            "approvedBy": entry["outcome_by"] or "not recorded",
+            "description": (
+                f"DCT runner: the draft pull request for {entry['issue']} "
+                f"was {entry['outcome']} at {entry['outcome_at']}: "
+                f"{entry['pr']} (task {task_id}). Written by the runner; "
+                "the issue's status and criteria were not changed."
+            ),
+        },
+    )
 
 
 async def queued(config: Config) -> List[Dict[str, Any]]:
@@ -569,12 +674,16 @@ def tick(config: Config) -> None:
         state = State(config.state_dir)
         for task_id, entry in state.tasks.items():
             try:
-                if entry["phase"] == "running":  # an earlier tick was cut off
+                if "pending_draft" in entry:
+                    if entry["phase"] == "held" and entry.get("draft_alerted") is True:
+                        continue
+                    recover_draft(config, state, slack, task_id)
+                elif entry["phase"] == "running":  # an earlier tick was cut off
                     finish(config, state, slack, task_id)
                 elif entry["phase"] == "ci":
                     check_ci(slack, entry, config.state_dir / "runs" / task_id)
                 elif entry["phase"] in OPEN_PR and entry.get("recorded") is None:
-                    record_outcome(config, slack, task_id, entry)
+                    record_outcome(config, slack, task_id, entry, state)
                 else:
                     continue
             except Exception as exc:  # one bad task must not stop the queue
