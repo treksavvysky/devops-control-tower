@@ -6,15 +6,18 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
 
 from devops_control_tower import api, mcp
 from devops_control_tower.api import app
+from devops_control_tower.core import enhanced_orchestrator
 from devops_control_tower.cwom import task_adapter
 from devops_control_tower.db import base
 from devops_control_tower.db.audit_service import AuditService
 from devops_control_tower.db.cwom_models import CWOMContextPacketModel, CWOMRepoModel
 from devops_control_tower.db.models import TaskModel
+from tests.conftest import TEST_IDENTITY, auth_as
 from tests.test_lease_fencing import backend  # noqa: F401
 
 TASK = dict(
@@ -285,3 +288,49 @@ def test_shared_memory_refuses_overlapping_checkout_and_allows_retry(url, monkey
         assert _mcp()["success"]
         assert _mcp(**other)["success"]
         assert _counts(sessions)["tasks"] == 2
+
+
+def test_memory_enqueue_after_startup_and_events(monkeypatch):
+    # Bind every entry point to the same configured in-memory database.
+    with _configured_sqlite("sqlite:///:memory:", monkeypatch) as sessions:
+        monkeypatch.delitem(app.dependency_overrides, base.get_db)
+        monkeypatch.setattr(enhanced_orchestrator, "SessionLocal", sessions)
+
+        async def fail_load(self):
+            raise RuntimeError("injected startup failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(api.EnhancedOrchestrator, "_load_from_database", fail_load)
+            with pytest.raises(RuntimeError, match="injected startup failure"):
+                with TestClient(app):
+                    pytest.fail("unexpected successful startup")
+
+        with TestClient(app, headers=auth_as(TEST_IDENTITY)) as client:
+
+            def check_queue(key):
+                assert client.get("/healthz").json()["db"]
+                payload = dict(
+                    TASK,
+                    idempotency_key=f"rest-{key}",
+                    requested_by={"id": "ignored", "kind": "agent"},
+                )
+                assert client.post("/tasks/enqueue", json=payload).status_code == 201
+                assert _mcp(idempotency_key=f"mcp-{key}")["success"]
+
+            check_queue("startup")
+            url = "/events?event_type=system.startup&source=test"
+            assert client.post(url, json={"data": {}}).status_code == 200
+            check_queue("event")
+
+            def fail(db):
+                db.connection()
+                raise RuntimeError("injected event failure")
+
+            event.listen(sessions, "before_commit", fail)
+            try:
+                response = client.post(url, json={"data": {}})
+                assert response.status_code == 500
+                assert "injected event failure" in response.text
+            finally:
+                event.remove(sessions, "before_commit", fail)
+            check_queue("failed-event")
