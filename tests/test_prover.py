@@ -179,3 +179,19 @@ def test_short_words_that_identify_the_requested_evidence(requirement, title):
 )
 def test_articles_and_whole_word_pairs_still_match(requirement, title):
     _assert_found(requirement, _artifact(title), "Matched artifact")
+
+
+@pytest.mark.parametrize("media_type", ["Image/PNG", "IMAGE/JPEG", "iMaGe/webp"])
+def test_image_media_type_is_case_insensitive(media_type):
+    _assert_found(
+        "Screenshot of a deployed page",
+        _artifact("Attachment", "binary", media_type),
+        "Matched by artifact type only",
+    )
+
+
+@pytest.mark.parametrize("media_type", ["X-Image/PNG", "APPLICATION/ZIP", "Image"])
+def test_other_media_do_not_become_images(media_type):
+    _assert_missing(
+        "Screenshot of a deployed page", _artifact("Attachment", "binary", media_type)
+    )

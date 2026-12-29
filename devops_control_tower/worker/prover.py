@@ -94,9 +94,9 @@ def _match_by_type(
         if artifact.type != types[0]:
             continue
         # "binary" covers any file; only an image can be a screenshot
-        if artifact.type == "binary" and not (artifact.media_type or "").startswith(
-            "image/"
-        ):
+        if artifact.type == "binary" and not (
+            artifact.media_type or ""
+        ).lower().startswith("image/"):
             continue
         return artifact
     return None
