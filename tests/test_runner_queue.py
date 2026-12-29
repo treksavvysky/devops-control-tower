@@ -231,3 +231,59 @@ def test_get_rejects_duplicate_fields(monkeypatch):
     )
     with pytest.raises(ValueError, match="duplicate"):
         runner.api(cfg, "unused", "/tasks/fixture")
+
+
+@pytest.mark.parametrize(
+    "earlier,later",
+    [
+        ("2026-12-29T11:00:00.000200", "2026-12-29 11:00:00.000201"),
+        ("2026-12-29T11:00:00+00:00", "2026-12-29 11:00:01+00:00"),
+        ("2026-12-29T20:00:00+09:00", "2026-12-29 03:00:01-08:00"),
+        ("2026-12-29T23:00:00", "2026-12-30 00:00:01+01:00"),
+    ],
+)
+def test_compare_rest_and_mcp_as_instants(rig, earlier, later):
+    rig.put(1)
+    rig.put(1001)
+    rig.replies[ident(1)]["queued_at"] = earlier
+    rig.page[0]["queued_at"] = later
+    runner.tick(rig.cfg)
+    assert rig.ran == [ident(1)]
+
+
+@pytest.mark.parametrize("malformed", [None, {}, {"task_id": []}, {"task_id": ""}])
+def test_bad_mcp_row_keeps_full_page_recovery(rig, malformed):
+    rig.put(1)
+    rig.page[0] = malformed
+    with pytest.raises(SystemExit):
+        runner.tick(rig.cfg)
+    assert rig.ran == [ident(1)] and rig.reads == [ident(1)]
+
+
+@pytest.mark.parametrize("full", [True, False])
+def test_conflicting_duplicate_does_not_authorize_or_hide_a_neighbor(rig, full):
+    rig.put(1001)
+    rig.put(1003)
+    rig.page[1] = listed(1001, status="held")
+    if not full:
+        rig.page.pop()
+    with pytest.raises(SystemExit):
+        runner.tick(rig.cfg)
+    assert rig.ran == [ident(1003)] and not rig.reads
+
+
+@pytest.mark.parametrize("invalid", [None, "", "2026-12-29", "2026-12-29?11:00:00"])
+@pytest.mark.parametrize("listed_task", [True, False])
+def test_invalid_queue_timestamp_isolated_on_either_transport(
+    rig, invalid, listed_task
+):
+    rig.put(1002)
+    if listed_task:
+        rig.put(1001)
+        rig.page[0]["queued_at"] = invalid
+    else:
+        rig.put(1)
+        rig.replies[ident(1)]["queued_at"] = invalid
+    with pytest.raises(SystemExit):
+        runner.tick(rig.cfg)
+    assert rig.ran == [ident(1002)]
