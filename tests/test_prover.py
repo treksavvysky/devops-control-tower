@@ -265,3 +265,29 @@ def test_invalid_subtype_does_not_hide_a_later_image():
     )
     assert result.verdict == "pass"
     assert result.evidence_collected[0].artifact_uri == usable.uri
+
+
+@pytest.mark.parametrize(
+    "requirement, title",
+    [
+        ("Report with TLS", "Report without TLS"),
+        ("Report with a signature", "Report without signature"),
+        ("Build with checks", "Build_without_CHECKS.md"),
+        ("Report with TLS and with logs", "Report with TLS without logs"),
+    ],
+)
+def test_with_feature_is_not_met_by_without_that_feature(requirement, title):
+    _assert_missing(requirement, _artifact(title))
+
+
+@pytest.mark.parametrize(
+    "requirement, title",
+    [
+        ("Report with TLS", "TLS report"),
+        ("Report with TLS", "Report with TLS without secrets"),
+        ("Test with a flag", "Test with a flag without a password"),
+        ("Report with TLS without passwords", "Report without passwords with TLS"),
+    ],
+)
+def test_with_does_not_require_a_literal_preposition(requirement, title):
+    _assert_found(requirement, _artifact(title), "Matched artifact")
