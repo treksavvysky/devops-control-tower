@@ -141,7 +141,7 @@ def task_to_cwom(
                 external_id=repo_slug,
             ),
         )
-        repo = repo_service.create(repo_create, **audit_as)
+        repo = repo_service.create(repo_create, reuse_existing=True, **audit_as)
 
     # 2. Create ConstraintSnapshot
     constraints_data = task_data.get("constraints", {})

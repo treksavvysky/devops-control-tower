@@ -15,6 +15,7 @@ from devops_control_tower.api import app
 from devops_control_tower.core import enhanced_orchestrator
 from devops_control_tower.cwom import task_adapter
 from devops_control_tower.db import base
+from devops_control_tower.db.audit_models import AuditLogModel
 from devops_control_tower.db.audit_service import AuditService
 from devops_control_tower.db.cwom_models import CWOMContextPacketModel, CWOMRepoModel
 from devops_control_tower.db.models import TaskModel
@@ -384,3 +385,18 @@ def test_simultaneous_retry_resolves_after_commit_or_rollback(
     assert winner["success"], winner
     with sessions() as db:
         assert db.query(TaskModel).one().cwom_issue_id == winner["cwom"]["issue_id"]
+
+
+def test_competing_first_tasks_share_one_repo(sessions, enqueue, monkeypatch):
+    first = enqueue(idempotency_key="first")
+    assert first["success"]
+    # Simulate a stale lookup. A different enqueue committed the same slug
+    # between this request's SELECT and its INSERT.
+    monkeypatch.setattr(task_adapter.RepoService, "get_by_slug", lambda *args: None)
+    second = enqueue()
+    assert second["success"], second
+    assert first["cwom"]["repo_id"] == second["cwom"]["repo_id"]
+    with sessions() as db:
+        assert db.query(TaskModel).count() == 2
+        assert db.query(CWOMRepoModel).count() == 1
+        assert db.query(AuditLogModel).filter_by(entity_kind="Repo").count() == 1

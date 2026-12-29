@@ -31,6 +31,7 @@ from ..db.cwom_models import (
     run_context_packets,
     run_doctrine_refs,
 )
+from ..db.services import insert_or_get
 from .artifact import ArtifactCreate
 from .constraint_snapshot import ConstraintSnapshotCreate
 from .context_packet import ContextPacketCreate
@@ -90,10 +91,12 @@ class RepoService:
         actor_kind: str = "system",
         actor_id: str = "cwom-service",
         trace_id: Optional[str] = None,
+        *,
+        reuse_existing: bool = False,
     ) -> CWOMRepoModel:
-        """Create a new Repo."""
+        """Create a new Repo. Task adaptation can reuse a competing insert."""
         now = datetime.now(timezone.utc)
-        db_repo = CWOMRepoModel(
+        values = dict(
             id=generate_ulid(),
             kind="Repo",
             trace_id=trace_id,
@@ -111,7 +114,13 @@ class RepoService:
             updated_at=now,
         )
 
-        self.db.add(db_repo)
+        if reuse_existing:
+            db_repo, created = insert_or_get(self.db, CWOMRepoModel, values, "slug")
+            if not created:
+                return db_repo  # the winner already audited creation
+        else:
+            db_repo = CWOMRepoModel(**values)
+            self.db.add(db_repo)
         self.db.commit()
         self.db.refresh(db_repo)
 

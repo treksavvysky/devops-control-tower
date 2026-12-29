@@ -6,9 +6,9 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterator, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, TypeVar, Union
 
-from sqlalchemy import desc
+from sqlalchemy import desc, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
@@ -290,6 +290,33 @@ class AgentService:
         return agent
 
 
+_Model = TypeVar("_Model")
+
+
+def insert_or_get(
+    db: Session, model: type[_Model], values: Dict[str, Any], unique_key: str
+) -> tuple[_Model, bool]:
+    """Return the inserted row or the winner of a concurrent unique-key race.
+
+    A pre-insert lookup cannot see another enqueue's uncommitted work. Wait
+    for that transaction at the unique index. Only conflicts on that key are
+    replays. Other integrity failures must abort this enqueue.
+    """
+    dialect = db.get_bind().dialect.name
+    insert = sqlite.insert if dialect == "sqlite" else postgresql.insert
+    statement = (
+        insert(model)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=[unique_key])
+        .returning(model)
+    )
+    created = db.scalars(statement).one_or_none()
+    if created is not None:
+        return created, True
+    existing = select(model).filter_by(**{unique_key: values[unique_key]})
+    return db.scalars(existing).one(), False
+
+
 @contextmanager
 def enqueue_transaction(owner: Session) -> Iterator[Session]:
     """Keep task, audit and CWOM writes private until the reply is built.
@@ -361,23 +388,11 @@ class TaskService:
         )
 
         if task_spec.idempotency_key:
-            # Another enqueue can win after the lookup while its CWOM writes
-            # are still private. Only the key conflict is a replay. Let other
-            # constraint failures abort the whole transaction.
-            dialect = self.db.get_bind().dialect.name
-            insert = sqlite.insert if dialect == "sqlite" else postgresql.insert
-            statement = (
-                insert(TaskModel)
-                .values(**values)
-                .on_conflict_do_nothing(index_elements=[TaskModel.idempotency_key])
-                .returning(TaskModel)
+            db_task, created = insert_or_get(
+                self.db, TaskModel, values, "idempotency_key"
             )
-            db_task = self.db.scalars(statement).one_or_none()
-            if db_task is None:
-                existing = self.get_task_by_idempotency_key(task_spec.idempotency_key)
-                if existing is None:
-                    raise RuntimeError("Conflicting task disappeared")
-                return TaskCreateResult(task=existing, created=False)
+            if not created:
+                return TaskCreateResult(task=db_task, created=False)
         else:
             db_task = TaskModel(**values)
             self.db.add(db_task)
