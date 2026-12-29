@@ -292,6 +292,7 @@ def http_error(code, body):
         ({"phase": "ready", "outcome": "closed"}, True),
         ({"phase": "ready"}, False),
         ({"phase": "held"}, False),
+        ({"phase": "held", "outcome": "closed"}, False),
         ({}, False),
     ],
 )

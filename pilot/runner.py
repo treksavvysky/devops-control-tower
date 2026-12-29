@@ -24,7 +24,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 import publish  # noqa: E402
@@ -81,20 +81,59 @@ class Config:
         raise SystemExit(f"{name} is not in {self.keys_file}")
 
 
+def distinct_fields(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """Never let a later field silently replace a hold or repository."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
+
+
 def valid_entry(entry: Any) -> bool:
-    """Fields needed for safe dispatch or follow-up. Older runs lack criteria."""
+    """Check the state this runner can write. Older runs lack criteria."""
     if not isinstance(entry, dict):
         return False
-    fields = ["phase", "issue", "repo"]
     phase = entry.get("phase")
+    if phase not in RETRYABLE + OPEN_PR + (
+        "pending",
+        "held",
+        "queued",
+        "running",
+        "ci",
+    ):
+        return False
+    fields = ["issue", "repo"]
     if phase in ("queued", "running"):
         fields.append("title")
     if phase == "ci" or phase in OPEN_PR:
         fields.extend(("head", "pr"))
+    elif any(k in entry for k in ("head", "pr", "ci_checks")):
+        return False
     if phase == "ci":
         count = entry.get("ci_checks")
         if type(count) is not int or not 0 <= count < 60:
             return False
+    if "outcome" in entry:
+        if phase not in OPEN_PR or entry["outcome"] not in (
+            "closed",
+            "merged as is",
+            "merged after changes",
+        ):
+            return False
+        fields.append("outcome_at")
+        if "outcome_by" not in entry:
+            return False
+        if entry["outcome_by"] is not None:
+            fields.append("outcome_by")
+        if "recorded" in entry and type(entry["recorded"]) is not bool:
+            return False
+        failures = entry.get("record_failures", 0)
+        if type(failures) is not int or failures < 0:
+            return False
+    elif any(
+        k in entry for k in ("recorded", "record_failures", "outcome_at", "outcome_by")
+    ):
+        return False
     if "thread" in entry and not isinstance(entry["thread"], str):
         return False
     criteria = entry.get("criteria")
@@ -123,7 +162,9 @@ class State:
             if path.suffix != ".json":
                 continue
             try:
-                entry = json.loads(path.read_text())
+                if not path.is_file() or path.is_symlink():
+                    raise ValueError("not a regular file")
+                entry = json.loads(path.read_text(), object_pairs_hook=distinct_fields)
                 if validate and not valid_entry(entry):
                     raise ValueError("invalid record")
                 self.tasks[path.stem] = entry
@@ -321,7 +362,8 @@ def enqueue(config: Config, state: State, task: Dict[str, Any]) -> Dict[str, Any
             existing = json.loads(body)["task_id"]
             entry = state.tasks.get(existing, {})
             phase = entry.get("phase")
-            if phase not in RETRYABLE and entry.get("outcome") != "closed":
+            closed_pr = phase in OPEN_PR and entry.get("outcome") == "closed"
+            if phase not in RETRYABLE and not closed_pr:
                 who = phase or "not by this runner"
                 raise SystemExit(f"Already queued as {existing[:8]} ({who})")
     raise SystemExit("Five attempts at this commit came to nothing; not queued")
@@ -459,7 +501,7 @@ def github_read(*args: str) -> Any:
             ["gh", *args], capture_output=True, text=True, timeout=15
         )
         result.check_returncode()
-        return json.loads(result.stdout)
+        return json.loads(result.stdout, object_pairs_hook=distinct_fields)
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
         print(f"GitHub {args[0]} read failed ({type(exc).__name__})", file=sys.stderr)
         return None

@@ -118,6 +118,13 @@ def ci(checks):
         subprocess.TimeoutExpired("gh", 1),
         FileNotFoundError("gh"),
         subprocess.CompletedProcess([], 0, "{", ""),
+        subprocess.CompletedProcess(
+            [],
+            0,
+            '[{"name":"build","status":"completed","conclusion":"failure",'
+            '"conclusion":"success"}]',
+            "",
+        ),
         github([{"name": "build", "status": "completed", "conclusion": None}]),
         github(
             [{"name": "build", "status": "completed", "conclusion": "success"}, None]
@@ -218,3 +225,75 @@ def test_status_lists_usable_records_but_returns_failure_on_partial_state(
     out, err = capsys.readouterr()
     assert "bad.json" in err and "private note" not in err
     assert "good OPS-1 held" in out
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        json.dumps(record("queud")),
+        json.dumps(record("held", outcome="closed")),
+        json.dumps(record(outcome="closed")),
+        json.dumps(record(outcome=["private note"])),
+        json.dumps(record(pr=["private note"])),
+        json.dumps(record(recorded=True)),
+        json.dumps(record("ci", pr="u", head="h", ci_checks=0, outcome="closed")),
+        json.dumps(record("ready", pr="u", head="h", outcome="closed")),
+        '{"phase":"held",' + json.dumps(record())[1:],
+        '{"repo":"wrong/repo",' + json.dumps(record())[1:],
+        '{"title":NaN,' + json.dumps(record())[1:],
+    ],
+)
+def test_ambiguous_history_authorizes_nothing(rig, monkeypatch, capsys, raw):
+    bad = rig.tasks / "a.json"
+    bad.write_text(raw)
+    rig.put("b", record())
+    rig.waiting.extend(["a", "b"])
+    monkeypatch.setattr(runner, "Config", lambda path: rig.config)
+    monkeypatch.setattr(sys, "argv", ["runner.py", "status"])
+
+    async def issue(identifier):
+        return {"title": "Check", "status": "Todo"}
+
+    monkeypatch.setattr(runner, "fluxion_issue", issue)
+    with pytest.raises(SystemExit, match="unreadable"):
+        runner.main()
+    with pytest.raises(SystemExit, match="unreadable"):
+        runner.add(rig.config, "OPS-1", "Example/repo")
+    with pytest.raises(SystemExit, match="unreadable"):
+        rig.tick()
+    assert rig.started == ["b"]
+    assert bad.read_text() == raw
+    out, err = capsys.readouterr()
+    assert "private note" not in out + err
+    assert "b OPS-1 queued" in out
+
+
+def test_real_closed_pr_survives_reload_and_missing_actor(rig):
+    closed = dict(
+        ci(1),
+        phase="ready",
+        outcome="closed",
+        outcome_by=None,
+        outcome_at="2026-12-27T12:00:00Z",
+        recorded=True,
+        record_failures=1,
+    )
+    rig.put("old", closed)
+    rig.put("b", record())
+    rig.waiting.extend(["old", "b"])
+    rig.tick()
+    assert rig.started == ["b"]
+    assert runner.State(rig.config.state_dir).tasks["old"] == closed
+
+
+def test_a_link_cannot_authorize_a_task_or_hide_the_next_job(rig, tmp_path):
+    target = tmp_path / "other"
+    target.write_text(json.dumps(record()))
+    path = rig.tasks / "a.json"
+    path.symlink_to(target)
+    rig.put("b", record())
+    rig.waiting.extend(["a", "b"])
+    with pytest.raises(SystemExit, match="unreadable"):
+        rig.tick()
+    assert rig.started == ["b"] and path.is_symlink()
+    assert json.loads(target.read_text()) == record()

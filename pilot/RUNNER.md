@@ -44,11 +44,13 @@ not a verified result. There is no second-agent review yet.
 
 ## Partial progress and recovery
 
-If a task file is unreadable or missing required fields, `status` lists the
-usable records and exits nonzero. `tick` leaves the file alone, continues
-follow-up and can start one other approved task before failing for the existing
-alert. A queued task whose repository or supplied Fluxion identifier differs
-from the local record also stays put. Check the user service journal for the
+An unreadable task file, duplicate field, unknown phase or inconsistent PR
+history yields a partial result. `status` lists the usable records and exits
+nonzero. Only a PR phase can have a closure that permits another attempt.
+`tick` leaves the file alone, continues follow-up and can start one other
+approved task before failing for the existing alert. A queued task whose
+repository or supplied Fluxion identifier differs from the local record also
+stays put. Check the user service journal for the
 affected filename or ID. Match it against DCT and the original approval before
 repairing the state. Never delete the record to force a retry. `add` requires
 readable history because it decides whether an earlier attempt can be retried.
