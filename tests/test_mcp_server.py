@@ -21,24 +21,9 @@ from sqlalchemy.pool import StaticPool
 # Set test env before any app imports
 os.environ.setdefault("DCT_ALLOWED_REPO_PREFIXES", "testorg/")
 
+import devops_control_tower.mcp as mcp_module  # noqa: E402
 from devops_control_tower.db import base as db_base  # noqa: E402
 from devops_control_tower.db.base import Base  # noqa: E402
-
-# Create test DB
-_test_engine = create_engine(
-    "sqlite:///:memory:",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-_TestSession = sessionmaker(autocommit=False, autoflush=False, bind=_test_engine)
-
-# Patch SessionLocal before importing anything that uses it
-db_base.SessionLocal = _TestSession
-
-
-import devops_control_tower.mcp as mcp_module  # noqa: E402
-
-# Now import MCP tools (after DB patch)
 from devops_control_tower.mcp import (  # noqa: E402
     _active_claims,
     dct_claim_task,
@@ -54,6 +39,15 @@ from devops_control_tower.mcp import (  # noqa: E402
     dct_report_artifact,
     dct_submit_review,
 )
+
+# Only the MCP tools use this engine, via _patch_get_db. Other modules
+# import SessionLocal during collection and need the factory from conftest.
+_test_engine = create_engine(
+    "sqlite:///:memory:",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+_TestSession = sessionmaker(autocommit=False, autoflush=False, bind=_test_engine)
 
 # ---------------------------------------------------------------------------
 # Executor model: an executor remembers the claim_generation it was issued and
@@ -146,6 +140,15 @@ def trace_dir():
             cfg_mod.settings = cfg_mod.Settings()
             yield d
             cfg_mod.settings = old
+
+
+def test_mcp_db_override_is_local_to_the_tools(db):
+    """Collecting this module must leave the API and worker on the same DB."""
+    from tests.conftest import TestSessionLocal
+
+    assert mcp_module._get_db() is db
+    assert db.get_bind().engine is _test_engine
+    assert db_base.SessionLocal is TestSessionLocal
 
 
 def _seed_queued_task(
