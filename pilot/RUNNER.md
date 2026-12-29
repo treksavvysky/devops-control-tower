@@ -70,6 +70,35 @@ One task at a time, at most 15 minutes, 100 model calls. Runs draw on the model
 token's subscription. The pull request's description is the agent's own report,
 not a verified result. There is no second-agent review yet.
 
+## When old PRs accumulate
+
+The timer allows 25 minutes for an entire tick. The execution budget for one
+new task is 15 minutes. Serial follow-up on all earlier PRs can use up the
+service window before the runner even asks for new work.
+
+The runner first recovers any task saved as running. For routine records it
+starts at most 24 observations per tick and starts no more once 90 seconds
+have elapsed in that pass. This includes CI polls, open PR follow-up and
+pending draft lookups where supported. Calls in progress can finish. The
+limits reserve time for the existing queue checks and publication. They do
+not enforce a wall-clock deadline on an execution, publication or tick.
+No timer, task budget or selection rule changes.
+
+Before each observation, the runner atomically saves its task ID in
+`follow.after` in the state directory. This file only sets the starting point
+for the next pass. After interruption the next ID in lexical order goes
+first, wrapping at the end. A stable backlog of 101 items needs five passes
+if all 24 slots fit each time. A deferred CI check consumes no poll. Delays
+can extend the 60-poll window and defer notices. Inspect the PR directly
+when a decision cannot wait.
+
+An unreadable or unwritable cursor causes a partial tick and a journal
+message. The bounded pass can still run and the queue is still checked.
+Rotation may stall until the problem is resolved. Inspect the state
+directory and preserve any damaged file before repair. Never edit a task
+record to advance the cursor. The separate `queue.after` cursor covers
+approved tasks outside the MCP page.
+
 ## Partial progress and recovery
 
 An unreadable task file, duplicate field, unknown phase or inconsistent PR

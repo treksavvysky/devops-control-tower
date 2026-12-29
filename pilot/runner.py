@@ -26,10 +26,11 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
 import publish  # noqa: E402
+from followups import routine_batch  # noqa: E402
 from task_json import distinct_fields  # noqa: E402
 
 CONFIG = Path("~/.config/dct-runner/config.json").expanduser()
@@ -116,6 +117,8 @@ def valid_entry(entry: Any) -> bool:
         "running",
         "ci",
     ):
+        return False
+    if "pending_draft" in entry and phase != "held":
         return False
     fields = ["issue", "repo"]
     if phase in ("queued", "running"):
@@ -837,6 +840,27 @@ def run_one(config: Config, state: State, slack: Slack, task: Dict[str, Any]) ->
     finish(config, state, slack, task_id)
 
 
+def follow_up_ids(state: State) -> Iterator[str]:
+    # Recover work in flight before spending time on routine PR observations.
+    routine = []
+    for task_id, entry in state.tasks.items():
+        phase = entry["phase"]
+        if phase == "running":
+            yield task_id
+        elif (
+            phase == "ci"
+            or (phase in OPEN_PR and entry.get("recorded") is None)
+            or ("pending_draft" in entry and entry.get("draft_alerted") is not True)
+        ):
+            routine.append(task_id)
+
+    def incomplete() -> None:
+        state.invalid += 1
+        print("follow-up cursor unavailable, check follow.after", file=sys.stderr)
+
+    yield from routine_batch(routine, state.directory.parent, incomplete)
+
+
 def tick(config: Config) -> None:
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     slack = Slack(config.channel)
@@ -846,7 +870,8 @@ def tick(config: Config) -> None:
         except BlockingIOError:
             return
         state = State(config.state_dir, validate=True)
-        for task_id, entry in state.tasks.items():
+        for task_id in follow_up_ids(state):
+            entry = state.tasks[task_id]
             try:
                 if entry["phase"] == "running":  # an earlier tick was cut off
                     finish(config, state, slack, task_id)
