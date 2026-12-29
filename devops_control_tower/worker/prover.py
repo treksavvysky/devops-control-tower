@@ -21,7 +21,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Optional, Set
+from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -75,16 +75,25 @@ def _title_fits(requirement: str, title: str) -> bool:
 
 
 def _match_by_type(
-    req_words: Set[str], artifacts: List[CWOMArtifactModel]
+    words: List[str], artifacts: List[CWOMArtifactModel]
 ) -> Optional[CWOMArtifactModel]:
     """Suggest a candidate for human confirmation, never proof on its own."""
+    req_words = set(words)
     types = [t for t, keywords in TYPE_KEYWORDS.items() if req_words & keywords]
-    # In "screenshot of the documentation page" the document is the
-    # subject. Only an image can be the requested screenshot.
-    if req_words & {"screenshot", "screenshots"}:
-        types = ["binary"]
     if len(types) != 1:
-        return None  # no kind named, or unclear which one is meant
+        # In "screenshot of the documentation page" the document is the
+        # subject. Merely mentioning screenshots or asking for two things
+        # does not resolve a mixed request.
+        phrase = words[1:] if words and words[0] in {"a", "the"} else words
+        if (
+            set(types) != {"binary", "doc"}
+            or len(phrase) < 3
+            or phrase[0] not in {"screenshot", "screenshots"}
+            or phrase[1] != "of"
+            or req_words & {"and", "or", "plus", "with", "without"}
+        ):
+            return None
+        types = ["binary"]
     for artifact in artifacts:
         if artifact.type != types[0]:
             continue
@@ -332,7 +341,7 @@ class Prover:
 
             # Check for type matches (e.g., "pytest output" -> "log" type)
             if not found_artifact:
-                found_artifact = _match_by_type(set(_words(requirement)), artifacts)
+                found_artifact = _match_by_type(_words(requirement), artifacts)
                 by_type = found_artifact is not None
 
             if found_artifact:

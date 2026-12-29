@@ -241,3 +241,29 @@ def test_documentation_screenshot_uses_image_candidate_only():
     assert result.verdict == "partial"
     assert result.evidence_collected[0].artifact_uri == image.uri
     assert not result.evidence_missing
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "Document describing how to take screenshots",
+        "Test log without screenshots",
+        "pytest output and screenshot",
+        "Screenshot of the documentation page and a test log",
+        "Document of screenshots",
+    ],
+)
+def test_mentioning_screenshots_does_not_choose_a_kind_for_mixed_requests(requirement):
+    _assert_missing(requirement, _artifact("docs.png", "binary", "image/png"))
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    ["A screenshot of the documentation page", "Screenshots of the README"],
+)
+def test_direct_screenshot_request_identifies_a_candidate(requirement):
+    image = _artifact("file.png", "binary", "image/png")
+    result = _evaluate(evidence=[requirement], artifacts=[image])
+    assert result.verdict == "partial"
+    assert result.evidence_collected[0].artifact_uri == image.uri
+    assert "person must confirm" in result.evidence_collected[0].notes
