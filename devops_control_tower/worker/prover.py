@@ -52,6 +52,13 @@ TYPE_KEYWORDS = {
 }
 
 
+# Check the type and subtype (RFC 6838 section 4.2), not file contents or
+# registration. Parameters after the first semicolon do not name the type.
+_IMAGE_TYPE = re.compile(
+    r"image/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}", re.IGNORECASE | re.ASCII
+)
+
+
 # A version or date such as 1.1, v2.0.1 or 2026-01-12 is one word, and so is C++.
 # Otherwise punctuation and "_" separate words.
 _WORD = re.compile(r"[^\W_]*\d(?:[._:-]\d+)+|[^\W_]+(?:[+#]+(?![^\W_]))?")
@@ -87,6 +94,22 @@ def _match_by_type(
     req_words: Set[str], artifacts: List[CWOMArtifactModel]
 ) -> Optional[CWOMArtifactModel]:
     """Find an artifact whose type fits the one kind the requirement names."""
+    # CWOM has separate dataset and container_image kinds. A word like
+    # "test" in "test dataset" or "image" in "container image digest" is
+    # insufficient to infer a log or picture. Require a title in such cases.
+    if req_words & {"dataset", "datasets"} or (
+        "data" in req_words and req_words & {"set", "sets"}
+    ):
+        return None
+    if req_words & {"image", "images"} and req_words & {
+        "container",
+        "containers",
+        "docker",
+        "oci",
+        "digest",
+        "digests",
+    }:
+        return None
     types = [t for t, keywords in TYPE_KEYWORDS.items() if req_words & keywords]
     if len(types) != 1:
         return None  # no kind named, or unclear which one is meant
@@ -94,10 +117,10 @@ def _match_by_type(
         if artifact.type != types[0]:
             continue
         # "binary" covers any file; only an image can be a screenshot
-        if artifact.type == "binary" and not (
-            artifact.media_type or ""
-        ).lower().startswith("image/"):
-            continue
+        if artifact.type == "binary":
+            media = (artifact.media_type or "").partition(";")[0].rstrip(" \t")
+            if not _IMAGE_TYPE.fullmatch(media):
+                continue
         return artifact
     return None
 

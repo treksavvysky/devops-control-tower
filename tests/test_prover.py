@@ -195,3 +195,73 @@ def test_other_media_do_not_become_images(media_type):
     _assert_missing(
         "Screenshot of a deployed page", _artifact("Attachment", "binary", media_type)
     )
+
+
+@pytest.mark.parametrize(
+    "requirement, kind, media_type",
+    [
+        ("Container image", "binary", "image/png"),
+        ("Container image digest", "binary", "image/png"),
+        ("Docker images", "binary", "image/png"),
+        ("OCI image manifest", "binary", "image/jpeg"),
+        ("Image digest", "binary", "image/png"),
+        ("Test dataset", "log", "text/plain"),
+        ("Training datasets for tests", "log", "text/plain"),
+        ("Test data set", "log", "text/plain"),
+        ("Test data-sets", "log", "text/plain"),
+    ],
+)
+def test_different_artifact_classes_are_not_type_matches(requirement, kind, media_type):
+    _assert_missing(requirement, _artifact("Attachment", kind, media_type))
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    [
+        "image/",
+        "Image/",
+        "image/ ",
+        "image/*",
+        "image//foo",
+        "image/+xml",
+        "image/; charset=utf-8",
+        "image/png fake",
+        "image/png\n",
+        "image/pñg",
+        "image/" + "x" * 128,
+    ],
+)
+def test_screenshot_needs_a_concrete_image_subtype(media_type):
+    _assert_missing("Screenshot", _artifact("Attachment", "binary", media_type))
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    ["image/svg+xml", "Image/PNG; param=value", "image/webp \t; q=1", "image/x-icon"],
+)
+def test_image_subtype_and_optional_parameters(media_type):
+    _assert_found(
+        "Screenshot",
+        _artifact("Attachment", "binary", media_type),
+        "Matched by artifact type only",
+    )
+
+
+@pytest.mark.parametrize(
+    "requirement, kind",
+    [("Container image", "container_image"), ("Test dataset", "dataset")],
+)
+def test_names_of_other_artifact_classes_still_match_titles(requirement, kind):
+    _assert_found(
+        requirement, _artifact("Final " + requirement, kind), "Matched artifact"
+    )
+
+
+def test_invalid_subtype_does_not_hide_a_later_image():
+    usable = _artifact("Capture", "binary", "Image/PNG")
+    result = _evaluate(
+        evidence=["Screenshot"],
+        artifacts=[_artifact("Broken", "binary", "image/"), usable],
+    )
+    assert result.verdict == "pass"
+    assert result.evidence_collected[0].artifact_uri == usable.uri
