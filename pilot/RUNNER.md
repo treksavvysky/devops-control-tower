@@ -56,7 +56,9 @@ repairing the state. Never delete the record to force a retry. `add` requires
 readable history because it decides whether an earlier attempt can be retried.
 
 Each GitHub CI or PR lookup has a 15-second subprocess timeout. A failed PR
-lookup leaves the outcome pending. Failed, malformed and pending CI reads each
+lookup or an incomplete closure or merge leaves the outcome pending. A
+result needs a timestamp with a timezone before it can generate a notice or
+Fluxion change log. Failed, malformed and pending CI reads each
 use one poll. After 60 polls without a usable result the saved phase becomes
 `ci_unknown` and the runner attempts one notice. Check GitHub for the exact
 commit before relying on it. Sixty polls can take longer than an hour.

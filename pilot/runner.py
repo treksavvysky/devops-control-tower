@@ -23,6 +23,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -89,6 +90,24 @@ def distinct_fields(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     return obj
 
 
+def valid_outcome(entry: Dict[str, Any]) -> bool:
+    """A PR outcome must survive a restart before we announce or record it."""
+    if entry.get("outcome") not in ("closed", "merged as is", "merged after changes"):
+        return False
+    actor = entry.get("outcome_by")
+    if "outcome_by" not in entry or (
+        actor is not None and (not isinstance(actor, str) or not actor.strip())
+    ):
+        return False
+    at = entry.get("outcome_at")
+    if not isinstance(at, str):
+        return False
+    try:
+        return datetime.fromisoformat(at.replace("Z", "+00:00")).tzinfo is not None
+    except ValueError:
+        return False
+
+
 def valid_entry(entry: Any) -> bool:
     """Check the state this runner can write. Older runs lack criteria."""
     if not isinstance(entry, dict):
@@ -114,17 +133,8 @@ def valid_entry(entry: Any) -> bool:
         if type(count) is not int or not 0 <= count < 60:
             return False
     if "outcome" in entry:
-        if phase not in OPEN_PR or entry["outcome"] not in (
-            "closed",
-            "merged as is",
-            "merged after changes",
-        ):
+        if phase not in OPEN_PR or not valid_outcome(entry):
             return False
-        fields.append("outcome_at")
-        if "outcome_by" not in entry:
-            return False
-        if entry["outcome_by"] is not None:
-            fields.append("outcome_by")
         if "recorded" in entry and type(entry["recorded"]) is not bool:
             return False
         failures = entry.get("record_failures", 0)
@@ -553,9 +563,24 @@ def check_ci(slack: Slack, entry: Dict[str, Any], run: Optional[Path] = None) ->
 
 
 def outcome_of(entry: Dict[str, Any], pull: Dict[str, Any]) -> Optional[str]:
-    if pull["state"] == "CLOSED":
+    if pull.get("state") == "CLOSED":
+        if pull.get("mergedAt") is not None or pull.get("mergedBy") is not None:
+            return None
         return "closed"
-    if pull["state"] != "MERGED":
+    if pull.get("state") != "MERGED":
+        return None
+    items = pull.get("commits")
+    if (
+        not isinstance(items, list)
+        or not items
+        or not all(
+            isinstance(c, dict)
+            and isinstance(c.get("oid"), str)
+            and c["oid"].strip()
+            and isinstance(c.get("messageHeadline"), str)
+            for c in items
+        )
+    ):
         return None
     commits = [(c["oid"], c["messageHeadline"]) for c in pull["commits"]]
     ids = [oid for oid, _ in commits]
@@ -585,11 +610,18 @@ def record_outcome(
         outcome = outcome_of(entry, pull)
         if outcome is None:
             return
-        entry.update(
+        actor = pull.get("mergedBy")
+        if actor is not None and (not isinstance(actor, dict) or "login" not in actor):
+            return
+        result = dict(
             outcome=outcome,
-            outcome_at=pull["mergedAt"] or pull["closedAt"],
-            outcome_by=(pull["mergedBy"] or {}).get("login"),
+            outcome_at=pull.get("closedAt" if outcome == "closed" else "mergedAt"),
+            outcome_by=actor["login"] if actor else None,
         )
+        if not valid_outcome(result):
+            print("GitHub PR result incomplete, retrying next tick", file=sys.stderr)
+            return
+        entry.update(result)
         slack.post(entry, f"{entry['issue']} {outcome}: {entry['pr']}")
     try:
         issue = asyncio.run(fluxion_issue(entry["issue"]))

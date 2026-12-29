@@ -297,3 +297,59 @@ def test_a_link_cannot_authorize_a_task_or_hide_the_next_job(rig, tmp_path):
         rig.tick()
     assert rig.started == ["b"] and path.is_symlink()
     assert json.loads(target.read_text()) == record()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(closedAt=None),
+        dict(closedAt="yesterday"),
+        dict(closedAt="2026-11-02"),
+        dict(closedAt=["private note"]),
+        dict(mergedBy={"login": "unexpected"}),
+        dict(mergedAt="2026-11-02T12:00:00Z"),
+        dict(state="MERGED", mergedAt=None),
+        dict(state="MERGED", mergedAt="2026-11-02T12:00:00Z", commits=[]),
+        dict(
+            state="MERGED",
+            mergedAt="2026-11-02T12:00:00Z",
+            mergedBy={"login": ["private note"]},
+            commits=[{"oid": "a" * 40, "messageHeadline": "check"}],
+        ),
+    ],
+)
+def test_bad_pr_reply_cannot_create_bad_history(rig, monkeypatch, change):
+    closed = dict(
+        state="CLOSED",
+        closedAt="2026-11-02T12:00:00Z",
+        mergedBy=None,
+        mergedAt=None,
+        commits=[],
+    )
+    results = iter([github({**closed, **change}), github(closed)])
+    logs = []
+
+    async def issue(identifier):
+        return {"id": "i", "productId": "p"}
+
+    async def fluxion(tool, args):
+        logs.append((tool, args))
+
+    monkeypatch.setattr(runner, "fluxion_issue", issue)
+    monkeypatch.setattr(runner, "fluxion", fluxion)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: next(results))
+    pr = dict(ci(1), phase="ready")
+    rig.put("pr", pr)
+    rig.put("b", record())
+    rig.waiting.append("b")
+    rig.tick()
+    assert not logs and not rig.posted
+    assert rig.started == ["b"]
+    assert runner.State(rig.config.state_dir).tasks["pr"] == pr
+    rig.tick()
+    rig.tick()
+    result = runner.State(rig.config.state_dir, validate=True)
+    result.require_complete()
+    assert result.tasks["pr"]["outcome"] == "closed"
+    assert result.tasks["pr"]["recorded"] is True
+    assert len(logs) == len(rig.posted) == 1
