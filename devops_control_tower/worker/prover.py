@@ -48,6 +48,13 @@ TYPE_KEYWORDS = {
 }
 
 
+# Check the type and subtype (RFC 6838 section 4.2), not file contents or
+# registration. Parameters after the first semicolon do not name the type.
+_IMAGE_TYPE = re.compile(
+    r"image/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}", re.IGNORECASE | re.ASCII
+)
+
+
 # A version or date such as 1.1, v2.0.1 or 2026-01-12 is one word, and so is C++.
 # Otherwise punctuation and "_" separate words.
 _WORD = re.compile(r"[^\W_]*\d(?:[._:-]\d+)+|[^\W_]+(?:[+#]+(?![^\W_]))?")
@@ -98,10 +105,10 @@ def _match_by_type(
         if artifact.type != types[0]:
             continue
         # "binary" covers any file; only an image can be a screenshot
-        if artifact.type == "binary" and not (artifact.media_type or "").startswith(
-            "image/"
-        ):
-            continue
+        if artifact.type == "binary":
+            media = (artifact.media_type or "").partition(";")[0].rstrip(" \t")
+            if not _IMAGE_TYPE.fullmatch(media):
+                continue
         return artifact
     return None
 
