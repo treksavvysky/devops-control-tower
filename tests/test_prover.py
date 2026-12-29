@@ -126,6 +126,10 @@ def test_partial_title_match_is_missing(requirement, title):
         ("Approval document signed by a second reviewer", "Stub Output", "doc", None),
         ("Screenshot of the deployed page", "unrelated.png", "binary", "image/png"),
         ("Screenshot of the documentation page", "docs.png", "binary", "image/png"),
+        ("Screenshot of the documentation page", "docs.png", "binary", "Image/PNG"),
+        ("Screenshot", "Attachment", "binary", "IMAGE/JPEG"),
+        ("Screenshot", "Attachment", "binary", "iMaGe/SVG+xml \t; charset=utf-8"),
+        ("Screenshot", "Attachment", "binary", "image/" + "x" * 127),
     ],
 )
 def test_type_only_preserves_candidate_without_passing(
@@ -219,6 +223,51 @@ def test_type_match_cannot_mask_failure(run):
 )
 def test_type_that_does_not_fit_is_missing(requirement, type, media_type):
     _assert_missing(requirement, _artifact("Attachment", type, media_type))
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    [
+        "",
+        "/png",
+        "X-Image/PNG",
+        "application/zip; name=image/png",
+        "Image",
+        "image/",
+        "Image/; charset=utf-8",
+        "image/*",
+        "image//png",
+        "image/+xml",
+        "image/png fake",
+        "image/png\n",
+        "image/pñg",
+        "image/" + "x" * 128,
+    ],
+)
+def test_screenshot_needs_a_concrete_image_subtype(media_type):
+    _assert_missing("Screenshot", _artifact("Attachment", "binary", media_type))
+
+
+def test_invalid_subtype_does_not_hide_a_later_image():
+    image = _artifact("Capture", "binary", "Image/PNG")
+    result = _evaluate(
+        evidence=["Screenshot"],
+        artifacts=[_artifact("Broken", "binary", "image/"), image],
+    )
+    assert result.verdict == "partial"
+    assert result.evidence_collected[0].artifact_uri == image.uri
+
+
+def test_exact_title_wins_over_mixed_case_image_candidate():
+    exact = _artifact("Screenshot", "binary", "application/zip")
+    result = _evaluate(
+        evidence=["Screenshot"],
+        artifacts=[_artifact("Capture", "binary", "Image/PNG"), exact],
+    )
+    [item] = result.evidence_collected
+    assert result.verdict == "pass"
+    assert item.artifact_uri == exact.uri
+    assert item.notes == "Matched artifact: Screenshot"
 
 
 def test_exact_title_still_wins_over_word_and_type_matches():
