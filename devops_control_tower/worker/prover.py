@@ -21,7 +21,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Optional, Set
+from typing import List, Optional, Set, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -40,12 +40,39 @@ logger = logging.getLogger(__name__)
 # Words that say nothing about which artifact a requirement asks for
 STOP_WORDS = frozenset("a an and by for from in of on the to with".split())
 
+# In these phrases an otherwise optional word identifies the action or plan.
+# A leading article (e.g. "A migration log") is still optional.
+TITLE_PAIRS = frozenset({("opt", "in"), ("sign", "in"), ("plan", "a")})
+
 # Requirement words that allow a match by artifact type instead of title
 TYPE_KEYWORDS = {
     "log": frozenset({"test", "tests", "pytest"}),
     "binary": frozenset({"screenshot", "screenshots", "image", "images"}),
     "doc": frozenset({"doc", "docs", "document", "documentation", "readme"}),
 }
+
+
+# Distinct deliverables can also contain a type keyword, e.g. "test patch"
+# and "disk image". An explicit title can still identify these by name.
+_TEST_DELIVERABLES = frozenset(
+    (
+        "dataset datasets build builds commit commits patch patches "
+        "pr prs link links trace traces"
+    ).split()
+)
+_NONVISUAL_IMAGES = frozenset(
+    (
+        "container containers docker oci digest digests "
+        "disk vm machine firmware boot iso"
+    ).split()
+)
+
+
+# Check the type and subtype (RFC 6838 section 4.2), not file contents or
+# registration. Parameters after the first semicolon do not name the type.
+_IMAGE_TYPE = re.compile(
+    r"image/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}", re.IGNORECASE | re.ASCII
+)
 
 
 # A version or date such as 1.1, v2.0.1 or 2026-01-12 is one word, and so is C++.
@@ -58,6 +85,47 @@ def _words(text: str) -> List[str]:
     return _WORD.findall(text.lower())
 
 
+def _choices(words: List[str]) -> Set[Tuple[str, str]]:
+    """Explicit alternatives in evidence titles, e.g. sign out or plan B."""
+    return {
+        (key, label)
+        for key, label in zip(words, words[1:])
+        if (key in {"sign", "opt"} and label in {"in", "out"})
+        or (key == "plan" and len(label) == 1)
+    }
+
+
+def _features(words: List[str]) -> Tuple[Set[str], Set[str]]:
+    """Terms in positive and negative phrases. Mixed signals are ambiguous."""
+    positive: Set[str] = set()
+    negative: Set[str] = set()
+    group = None
+    for i, word in enumerate(words):
+        if word == "with":
+            group = positive
+        elif word in {"without", "no", "disabled"}:
+            group = negative
+            # Both "disabled TLS" and "TLS disabled" can appear in titles.
+            if word == "disabled" and i and words[i - 1] not in STOP_WORDS:
+                negative.add(words[i - 1])
+        elif word == "but":
+            group = None
+        elif group is not None and word not in STOP_WORDS:
+            group.add(word)
+    return positive, negative
+
+
+def _conflicts(wanted: List[str], present: List[str]) -> bool:
+    """Reject an explicit contradiction even when the type alone fits."""
+    offered = _choices(present)
+    for key, _ in _choices(wanted) - offered:
+        if any(other == key for other, _ in offered):
+            return True
+    need, exclude = _features(wanted)
+    included, absent = _features(present)
+    return bool(need & absent or exclude & included)
+
+
 def _title_fits(requirement: str, title: str) -> bool:
     """Whether the title has every meaningful word of the requirement. Words
     with digits must also follow each other in the same order, so "Phase 1
@@ -65,6 +133,13 @@ def _title_fits(requirement: str, title: str) -> bool:
     wanted, present = _words(requirement), _words(title)
     meaningful = set(wanted) - STOP_WORDS
     if not meaningful or not meaningful <= set(present):
+        return False
+    # Require the adjacent words, not a stray "in" or "a" elsewhere. This
+    # deliberately treats ambiguous "plan a ..." as a possible plan label.
+    pairs = TITLE_PAIRS.intersection(zip(wanted, wanted[1:]))
+    if pairs and not pairs.issubset(zip(present, present[1:])):
+        return False
+    if _conflicts(wanted, present):
         return False
     numbers = [w for w in wanted if re.search(r"\d", w)]
     in_title = [w for w in present if re.search(r"\d", w)]
@@ -75,20 +150,43 @@ def _title_fits(requirement: str, title: str) -> bool:
 
 
 def _match_by_type(
-    req_words: Set[str], artifacts: List[CWOMArtifactModel]
+    wanted: List[str], artifacts: List[CWOMArtifactModel]
 ) -> Optional[CWOMArtifactModel]:
     """Find an artifact whose type fits the one kind the requirement names."""
+    req_words = set(wanted)
     types = [t for t, keywords in TYPE_KEYWORDS.items() if req_words & keywords]
     if len(types) != 1:
         return None  # no kind named, or unclear which one is meant
+
+    # Only use the requested object for extra exclusions. "Test commit"
+    # names a commit, while "test results for a commit" can be a log.
+    subject = set()
+    for word in wanted:
+        if word in {"of", "for", "from", "on", "with", "by"}:
+            break
+        subject.add(word)
+    # In "digest of the container image" the type keyword is in the
+    # second phrase. A bare prefix cannot rule out a competing kind.
+    if not subject & TYPE_KEYWORDS[types[0]]:
+        subject = req_words
+    if types[0] == "log" and not subject & {"log", "logs"}:
+        if subject & _TEST_DELIVERABLES or (
+            "data" in subject and subject & {"set", "sets"}
+        ):
+            return None
+    if subject & {"image", "images"} and subject & _NONVISUAL_IMAGES:
+        return None
+
     for artifact in artifacts:
         if artifact.type != types[0]:
             continue
-        # "binary" covers any file; only an image can be a screenshot
-        if artifact.type == "binary" and not (artifact.media_type or "").startswith(
-            "image/"
-        ):
+        if _conflicts(wanted, _words(artifact.title)):
             continue
+        # "binary" covers any file; only an image can be a screenshot
+        if artifact.type == "binary":
+            media = (artifact.media_type or "").partition(";")[0].rstrip(" \t")
+            if not _IMAGE_TYPE.fullmatch(media):
+                continue
         return artifact
     return None
 
@@ -338,7 +436,7 @@ class Prover:
 
             # Check for type matches (e.g., "pytest output" -> "log" type)
             if not found_artifact:
-                found_artifact = _match_by_type(set(_words(requirement)), artifacts)
+                found_artifact = _match_by_type(_words(requirement), artifacts)
                 matched_by = "Matched by artifact type only"
 
             if found_artifact:
