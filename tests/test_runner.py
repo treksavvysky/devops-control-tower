@@ -172,6 +172,10 @@ def test_an_open_issue_is_queued(config, add_issue, status):
     add(status)
     assert [task["fluxion_issue"] for task in sent] == ["ABC-1"]
     assert runner.State(config.state_dir).tasks["t1"]["phase"] == "queued"
+    assert (
+        runner.State(config.state_dir).tasks["t1"]["approved_ref"]
+        == sent[0]["target"]["ref"]
+    )
 
 
 def test_adding_during_a_tick_is_not_lost(config):

@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -32,6 +33,8 @@ import publish  # noqa: E402
 
 CONFIG = Path("~/.config/dct-runner/config.json").expanduser()
 BUDGET_S = 900
+QUEUE_PAGE = 100
+EXTRA_READS = 8
 
 PROMPT = """You are changing the {repo} repository, in the current directory, \
 for Fluxion issue {issue}. Edit the files here. Your changes are collected as a \
@@ -146,6 +149,11 @@ def valid_entry(entry: Any) -> bool:
         return False
     if "thread" in entry and not isinstance(entry["thread"], str):
         return False
+    if "approved_ref" in entry and (
+        not isinstance(entry["approved_ref"], str)
+        or not re.fullmatch("[0-9a-f]{40}", entry["approved_ref"])
+    ):
+        return False
     criteria = entry.get("criteria")
     if criteria is not None and (
         not isinstance(criteria, list)
@@ -225,7 +233,14 @@ class Slack:
             print(f"slack: {exc}", file=sys.stderr)
 
 
-def api(config: Config, key: str, path: str, body: Optional[dict] = None) -> Any:
+def api(
+    config: Config,
+    key: str,
+    path: str,
+    body: Optional[dict] = None,
+    *,
+    timeout: int = 30,
+) -> Any:
     request = urllib.request.Request(
         config.server + path,
         data=None if body is None else json.dumps(body).encode(),
@@ -234,8 +249,8 @@ def api(config: Config, key: str, path: str, body: Optional[dict] = None) -> Any
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=30) as reply:
-        return json.load(reply)
+    with urllib.request.urlopen(request, timeout=timeout) as reply:
+        return json.load(reply, object_pairs_hook=distinct_fields)
 
 
 def clone_of(config: Config, slug: str) -> Path:
@@ -345,6 +360,7 @@ def add(config: Config, identifier: str, slug: str) -> str:
     made = enqueue(config, state, task)
     entry = state.tasks.setdefault(made["task_id"], {})
     entry.update(issue=identifier, repo=slug, phase="queued", title=issue["title"])
+    entry["approved_ref"] = commit
     entry["criteria"] = task["acceptance_criteria"]
     Slack(config.channel).post(
         entry, f"DCT queued {identifier}: {issue['title']} ({slug} at {commit[:7]})"
@@ -666,9 +682,102 @@ async def queued(config: Config) -> List[Dict[str, Any]]:
                 "dct_list_tasks",
                 status="queued",
                 operation="code_change",
-                limit=100,
+                limit=QUEUE_PAGE,
             )
     return sorted(reply["tasks"], key=lambda t: str(t["queued_at"]))
+
+
+def lookup_batch(hidden: List[str], directory: Path) -> List[str]:
+    """Rotate over local IDs. The cursor affects order, never approval."""
+    if len(hidden) <= EXTRA_READS:
+        return hidden
+    cursor = directory / "queue.after"
+    last = ""
+    if cursor.is_symlink() or (cursor.exists() and not cursor.is_file()):
+        raise OSError("invalid queue cursor")
+    if cursor.exists():
+        with cursor.open("rb") as previous:
+            last = previous.read(37).decode("ascii", errors="ignore")
+    batch = sorted(hidden, key=lambda name: (name <= last, name))[:EXTRA_READS]
+    # Advance even if the service dies while reading the first stale entry.
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temp:
+        temp.write(batch[-1].encode("ascii"))
+    try:
+        os.replace(temp.name, cursor)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+    return batch
+
+
+def candidates(config: Config, state: State) -> List[Dict[str, Any]]:
+    """DCT lists the newest page. Recover older approvals by exact ID only."""
+    tasks = asyncio.run(queued(config))
+    if len(tasks) < QUEUE_PAGE:
+        return tasks
+
+    seen = {t["task_id"] for t in tasks}
+    hidden = []
+    for task_id, entry in state.tasks.items():
+        if (
+            task_id in seen
+            or entry["phase"] != "queued"
+            or entry["repo"] not in config.repos
+        ):
+            continue
+        if "approved_ref" not in entry or not re.fullmatch(
+            "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", task_id
+        ):
+            print(f"unconfirmed off-page approval {task_id!r}", file=sys.stderr)
+            state.invalid += 1
+            continue
+        hidden.append(task_id)
+
+    try:
+        batch = lookup_batch(hidden, config.state_dir)
+    except OSError:
+        print("queue cursor unavailable", file=sys.stderr)
+        state.invalid += 1
+        batch = hidden[:EXTRA_READS]
+    for task_id in batch:
+        try:
+            detail = api(
+                config, config.key("RUNNER_KEY"), f"/tasks/{task_id}", timeout=3
+            )
+            if detail["task_id"] != task_id:
+                raise ValueError("different task")
+            # Do not expose the prompt, inputs or result to diagnostics.
+            when = detail["queued_at"]
+            datetime.fromisoformat(when.replace("Z", "+00:00"))
+            task = dict(
+                task_id=task_id,
+                operation=detail["operation"],
+                status=detail["status"],
+                queued_at=when,
+                fluxion_issue=detail["fluxion_issue"],
+                target_repo=detail["target"]["repo"],
+                target_ref=detail["target"]["ref"],
+            )
+            if not matches_approval(state.tasks[task_id], task):
+                raise ValueError("different approval")
+            tasks.append(task)
+        except Exception as exc:
+            print(f"cannot confirm {task_id} ({type(exc).__name__})", file=sys.stderr)
+            state.invalid += 1
+    return sorted(tasks, key=lambda t: str(t["queued_at"]))
+
+
+def matches_approval(entry: Dict[str, Any], task: Dict[str, Any]) -> bool:
+    repo = task.get("target_repo")
+    if not isinstance(repo, str) or repo.lower() != entry["repo"].lower():
+        return False
+    if "approved_ref" not in entry:  # legacy records on the original MCP page
+        return not task.get("fluxion_issue") or task["fluxion_issue"] == entry["issue"]
+    return (
+        task.get("status") == "queued"
+        and task.get("operation") == "code_change"
+        and task.get("fluxion_issue") == entry["issue"]
+        and task.get("target_ref") == entry["approved_ref"]
+    )
 
 
 def run_one(config: Config, state: State, slack: Slack, task: Dict[str, Any]) -> None:
@@ -729,14 +838,11 @@ def tick(config: Config) -> None:
                 print(f"{entry['issue']}: {exc}", file=sys.stderr)
                 continue
             state.save(task_id)
-        for task in asyncio.run(queued(config)):
+        for task in candidates(config, state):
             entry = state.tasks.get(task["task_id"])
             # Only what `add` queued: it named the repository and wrote the prompt
             if entry and entry["phase"] == "queued" and entry["repo"] in config.repos:
-                if entry["repo"].lower() != str(task.get("target_repo")).lower() or (
-                    task.get("fluxion_issue")
-                    and task["fluxion_issue"] != entry["issue"]
-                ):
+                if not matches_approval(entry, task):
                     print(
                         f"task {task['task_id']!r} disagrees with DCT", file=sys.stderr
                     )

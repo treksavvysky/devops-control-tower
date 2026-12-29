@@ -25,6 +25,30 @@ python pilot/runner.py status
 tasks queued with `add` are run. Adding an issue is the approval to work on it.
 `add` refuses an issue that is Done or Cancelled.
 
+### When the queue fills
+
+The MCP list includes only the 100 newest queued code changes. It also checks
+for expired claims. The runner still makes that call once per tick. If the
+page is full it checks up to eight missing, locally approved task IDs with
+individual DCT reads, each with a three-second socket timeout. It checks
+the task ID, queued status, operation, Fluxion issue, configured repository
+and full commit saved by `add` before considering any such task. It starts
+at most one task from the visible page and these lookups together, oldest
+queue time first within that set. There is no global ordering guarantee.
+
+If more than eight local IDs need checking, `queue.after` in the state
+directory records where to resume. It affects ordering only. If it cannot
+be saved the runner signals a partial tick and checks the first batch.
+Resolve the file or directory fault before relying on rotation.
+
+A failed lookup, inconsistent reply or older off-page record without a
+saved commit triggers the existing partial-tick alert. A healthy neighbor
+can still run. Old records on the original page keep their original checks.
+Compare the affected ID with DCT, the original approval and the pinned
+revision before taking action. A server row without a local record, including
+one left after a missing enqueue reply, does not authorize execution. Never
+invent a pin, remove history or submit under a different key to force a retry.
+
 | Thread says | Meaning |
 |---|---|
 | queued, running | Waiting for the timer, or the agent is at work |
