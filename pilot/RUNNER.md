@@ -34,7 +34,11 @@ individual DCT reads, each with a three-second socket timeout. It checks
 the task ID, queued status, operation, Fluxion issue, configured repository
 and full commit saved by `add` before considering any such task. It starts
 at most one task from the visible page and these lookups together, oldest
-queue time first within that set. There is no global ordering guarantee.
+queue time first within that set. Times are compared as instants, treating
+SQLite timestamps without offsets as UTC. There is no global ordering
+guarantee. For new approvals, the executor checks the task again before
+checkout and claim. A final mismatch stops the attempt. Reconcile any
+refusal against DCT and the original approval before authorizing a retry.
 
 If more than eight local IDs need checking, `queue.after` in the state
 directory records where to resume. It affects ordering only. If it cannot

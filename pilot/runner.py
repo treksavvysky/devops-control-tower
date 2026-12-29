@@ -26,10 +26,11 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
 import publish  # noqa: E402
+from task_json import distinct_fields  # noqa: E402
 
 CONFIG = Path("~/.config/dct-runner/config.json").expanduser()
 BUDGET_S = 900
@@ -83,14 +84,6 @@ class Config:
             if key.strip() == name:
                 return value.strip().strip("'\"")
         raise SystemExit(f"{name} is not in {self.keys_file}")
-
-
-def distinct_fields(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
-    """Never let a later field silently replace a hold or repository."""
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("duplicate field")
-    return obj
 
 
 def valid_outcome(entry: Dict[str, Any]) -> bool:
@@ -694,7 +687,7 @@ def queue_time(value: str) -> datetime:
     """REST uses T, MCP uses a space. SQLite drops the UTC timezone."""
     if not isinstance(value, str) or not re.fullmatch(
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}"
-        r"(?:[.][0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})?",
+        r"(?:[.][0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?",
         value,
     ):
         raise ValueError("invalid DCT queue time")
@@ -829,6 +822,9 @@ def run_one(config: Config, state: State, slack: Slack, task: Dict[str, Any]) ->
                 [Path(p).expanduser() for p in config.repos[repo].get("read_only", [])],
                 agent,
                 config.state_dir / "runs" / task_id,
+                approval=(entry["issue"], entry["approved_ref"])
+                if "approved_ref" in entry
+                else None,
             )
         )
     except Exception as exc:

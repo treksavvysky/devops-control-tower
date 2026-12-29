@@ -27,7 +27,7 @@ import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from mcp import ClientSession
 from mcp.client.sse import sse_client
@@ -35,6 +35,7 @@ from mcp.client.sse import sse_client
 sys.path.insert(0, str(Path(__file__).parent))
 import sandbox  # noqa: E402
 from broker import Broker  # noqa: E402
+from task_json import distinct_fields  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -134,7 +135,7 @@ async def call(session: ClientSession, tool: str, **arguments: Any) -> Dict[str,
     text = reply.content[0].text
     if reply.isError:
         raise RuntimeError(f"{tool}: {text}")
-    result = json.loads(text)
+    result = json.loads(text, object_pairs_hook=distinct_fields)
     if not result["success"]:
         raise RuntimeError(f"{tool}: {result['error']}")
     return result
@@ -179,6 +180,8 @@ async def run_task(
     read_only: List[Path],
     agent: Optional[ClaudeCode] = None,
     out: Optional[Path] = None,
+    *,
+    approval: Optional[Tuple[str, str]] = None,
 ) -> Dict[str, Any]:
     """Run one task. With ``out``, the collected files are also saved there."""
     headers = {"Authorization": f"Bearer {key}"}
@@ -186,6 +189,15 @@ async def run_task(
         async with ClientSession(*streams) as session:
             await session.initialize()
             task = (await call(session, "dct_get_task", task_id=task_id))["task"]
+            # Reconcile the final read before checkout. The runner gives us
+            # one approved repository in repos and the issue and commit here.
+            if approval is not None and (
+                task.get("task_id") != task_id
+                or task.get("status") != "queued"
+                or task.get("operation") != "code_change"
+                or (task.get("fluxion_issue"), task["target"].get("ref")) != approval
+            ):
+                raise TaskRefused("DCT task differs from the runner approval")
             launch = launch_of(task, agent)
             slug = task["target"]["repo"]
             if slug not in repos:

@@ -287,3 +287,26 @@ def test_invalid_queue_timestamp_isolated_on_either_transport(
     with pytest.raises(SystemExit):
         runner.tick(rig.cfg)
     assert rig.ran == [ident(1002)]
+
+
+@pytest.mark.parametrize("offset", ["+00:60", "+03:75", "-00:99", "+24:00"])
+@pytest.mark.parametrize("on_page", [True, False])
+def test_offset_components_must_be_valid_before_python_normalizes(rig, offset, on_page):
+    rig.put(1002)
+    if on_page:
+        rig.put(1001)
+        row = rig.page[0]
+    else:
+        rig.put(1)
+        row = rig.replies[ident(1)]
+    row["queued_at"] = "2026-11-05T04:00:00" + offset
+    with pytest.raises(SystemExit):
+        runner.tick(rig.cfg)
+    assert rig.ran == [ident(1002)]
+
+
+def test_valid_offset_minute(rig):
+    rig.put(1)
+    rig.replies[ident(1)]["queued_at"] = "2026-11-05T04:00:00+00:59"
+    runner.tick(rig.cfg)
+    assert rig.ran == [ident(1)]
