@@ -6,7 +6,7 @@ import json
 import pytest
 from sqlalchemy import event, func, select
 
-from devops_control_tower import mcp
+from devops_control_tower import api, mcp
 from devops_control_tower.api import app
 from devops_control_tower.db import base
 from devops_control_tower.db.audit_service import AuditService
@@ -166,8 +166,12 @@ def test_failed_write_leaves_no_orphans_and_retry_works(
     assert _counts(sessions) == after
 
 
-def test_failure_at_commit_rolls_back_even_the_final_link(sessions, enqueue):
+def test_failure_at_commit_rolls_back_even_the_final_link(
+    sessions, enqueue, monkeypatch
+):
     observed = []
+    logs = []
+    monkeypatch.setattr(api.logger, "info", lambda name, **kw: logs.append(name))
 
     def fail(db):
         with sessions() as other:
@@ -181,8 +185,26 @@ def test_failure_at_commit_rolls_back_even_the_final_link(sessions, enqueue):
     finally:
         event.remove(sessions, "before_commit", fail)
     assert observed == [(True, 0)]
+    assert "task_enqueue_complete" not in logs
     assert not any(_counts(sessions).values())
     assert enqueue()["success"]
+
+
+def test_rest_announces_only_committed_work(sessions, client, monkeypatch):
+    seen = []
+
+    def observe(name, **fields):
+        if name == "task_enqueue_complete":
+            with sessions() as other:
+                task = other.get(TaskModel, fields["task_id"])
+                seen.append(task and task.cwom_issue_id)
+            raise OSError("telemetry unavailable after commit")
+
+    monkeypatch.setattr(api.logger, "info", observe)
+    payload = {**TASK, "requested_by": {"id": "ignored", "kind": "agent"}}
+    response = client.post("/tasks/enqueue", json=payload)
+    assert response.status_code == 201
+    assert seen == [response.json()["cwom"]["issue_id"]]
 
 
 @pytest.mark.parametrize("cwom", [False, True])

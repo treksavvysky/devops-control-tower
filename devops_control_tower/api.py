@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Dict, List, Optional
 
 import structlog
@@ -430,8 +430,6 @@ async def enqueue_task(
                     },
                 )
 
-            logger.info("task_created", trace_id=trace_id, task_id=task_id)
-
             # Audit log: record task creation
             audit_service = AuditService(writes)
             audit_service.log_create(
@@ -447,7 +445,6 @@ async def enqueue_task(
             # For v0 spine, we create the DB row and immediately mark it as queued
             if task_service.update_task_status(task_id, "queued") is None:
                 raise RuntimeError("Task disappeared before queueing")
-            logger.info("task_queued", trace_id=trace_id, task_id=task_id)
 
             # Audit log: record status change to queued
             audit_service.log_status_change(
@@ -474,12 +471,6 @@ async def enqueue_task(
                         "context_packet_id": cwom_result.context_packet.id,
                         "constraint_snapshot_id": cwom_result.constraint_snapshot.id,
                     }
-                    logger.info(
-                        "cwom_objects_created",
-                        trace_id=trace_id,
-                        task_id=task_id,
-                        cwom=cwom_objects,
-                    )
                 except Exception as e:
                     # Atomic: rollback task creation if CWOM fails
                     logger.error(
@@ -507,8 +498,7 @@ async def enqueue_task(
             if cwom_objects:
                 response["cwom"] = cwom_objects
 
-            logger.info("task_enqueue_complete", trace_id=trace_id, task_id=task_id)
-            return JSONResponse(status_code=201, content=response)
+            reply = JSONResponse(status_code=201, content=response)
 
     except HTTPException:
         raise
@@ -518,6 +508,21 @@ async def enqueue_task(
     except Exception as e:
         logger.error("task_enqueue_error", trace_id=trace_id, error=str(e))
         raise HTTPException(status_code=500, detail=f"Failed to enqueue task: {str(e)}")
+
+    # Only announce durable state. A log sink failure after commit must not
+    # tell the caller to retry a task that is already queued.
+    with suppress(Exception):
+        logger.info("task_created", trace_id=trace_id, task_id=task_id)
+        logger.info("task_queued", trace_id=trace_id, task_id=task_id)
+        if cwom_objects:
+            logger.info(
+                "cwom_objects_created",
+                trace_id=trace_id,
+                task_id=task_id,
+                cwom=cwom_objects,
+            )
+        logger.info("task_enqueue_complete", trace_id=trace_id, task_id=task_id)
+    return reply
 
 
 @app.get(
