@@ -99,25 +99,58 @@ class ClaudeCode:
                 )
         result.enforced["broker"] = {"calls": broker.calls, "refused": broker.refused}
         self._read_reply(result)
-        if edit and result.files.get(self.PATCH) == b"" and not result.collect_error:
-            result.collect_error = "the agent changed nothing"
+        if edit and not result.files.get(self.PATCH, b"").strip():
+            missing = self.PATCH not in result.files
+            result.files.pop(self.PATCH, None)
+            if not result.collect_error:
+                result.collect_error = (
+                    "the agent returned no patch"
+                    if missing
+                    else "the agent changed nothing"
+                )
         return result
 
     @staticmethod
     def _read_reply(result: sandbox.Result) -> None:
         """Turn the CLI's JSON reply into report.md and usage figures."""
-        replies = [line for line in result.log.splitlines() if line.startswith("{")]
+
+        def failure(reason: str) -> None:
+            previous = result.collect_error
+            result.collect_error = f"{previous}; {reason}" if previous else reason
+
+        def unique_fields(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError("duplicate CLI field")
+            return fields
+
         try:
-            reply = json.loads(replies[-1])
+            if result.log_truncated:
+                raise ValueError("incomplete CLI log")
+            # --output-format json gives one result alongside diagnostics.
+            # Split on physical lines. A literal U+2028 is legal JSON text.
+            objects = (
+                json.loads(line, object_pairs_hook=unique_fields)
+                for line in result.log.split("\n")
+                if line.lstrip().startswith("{")
+            )
+            (reply,) = (obj for obj in objects if "result" in obj or "is_error" in obj)
             text, failed = reply["result"], reply["is_error"]
-        except (IndexError, KeyError, ValueError):
-            result.collect_error = "the agent gave no readable reply"
+            if not isinstance(text, str) or not isinstance(failed, bool):
+                raise ValueError("invalid result or is_error")
+            # Validate the report and usage metadata before saving either.
+            json.dumps(reply, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (KeyError, ValueError, RecursionError):
+            failure("the agent gave no readable reply")
             return
         keep = ("num_turns", "duration_ms", "total_cost_usd", "permission_denials")
         result.enforced["agent"] = {name: reply.get(name) for name in keep}
-        result.enforced["agent"]["models"] = sorted(reply.get("modelUsage") or {})
+        models = reply.get("modelUsage")
+        result.enforced["agent"]["models"] = (
+            sorted(models) if isinstance(models, dict) else []
+        )
         if failed:
-            result.collect_error = f"the agent failed: {text[:300]}"
+            failure(f"the agent failed: {text[:300]}")
         else:
             result.files["report.md"] = text.encode()
 
@@ -165,8 +198,18 @@ def launch_of(task: Dict[str, Any], agent: Optional[ClaudeCode]) -> Dict[str, An
         if agent is None:
             raise TaskRefused("the task needs an agent; no model token was given")
         launch = {"prompt": inputs["prompt"]}
+    elif task.get("operation") == "code_change":
+        raise TaskRefused("a code_change needs inputs.prompt and an editing agent")
     elif not isinstance(launch, dict) or not launch.get("argv"):
         raise TaskRefused("the task has neither inputs.prompt nor inputs.launch.argv")
+    elif "prompt" in launch:
+        raise TaskRefused("a model prompt belongs in inputs.prompt, not inputs.launch")
+    elif not isinstance(launch.get("collect", []), list) or any(
+        not isinstance(name, str) for name in launch.get("collect", [])
+    ):
+        raise TaskRefused("inputs.launch.collect must be a list of filenames")
+    elif any(Path(name).name == ClaudeCode.PATCH for name in launch.get("collect", [])):
+        raise TaskRefused("changes.patch is reserved for the agent's workspace diff")
     if task["constraints"]["allow_network"] or task["constraints"]["allow_secrets"]:
         raise TaskRefused("this container offers neither network nor secrets")
     return launch
@@ -276,11 +319,18 @@ async def report(
     record: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Send DCT the container's report, output and files; complete the task."""
+    # MCP needs content or a URI. An empty body has neither. Preserve the
+    # actual failure instead of abandoning the report on an artifact error.
+    for name, body in result.files.items():
+        if not body and not result.collect_error:
+            result.collect_error = f"empty artifact: {name}"
     record = {**record, **result.report()}
     artifacts = [("container-report.json", "report", json.dumps(record, indent=2))]
     if result.log:
         artifacts.append(("output.log", "log", result.log))
     for name, body in result.files.items():
+        if not body:
+            continue
         kind = "code_patch" if name == ClaudeCode.PATCH else "report"
         artifacts.append((name, kind, body.decode("utf-8", "replace")))
     for title, kind, content in artifacts:
