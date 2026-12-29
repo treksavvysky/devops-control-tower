@@ -23,8 +23,9 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 import publish  # noqa: E402
@@ -81,19 +82,116 @@ class Config:
         raise SystemExit(f"{name} is not in {self.keys_file}")
 
 
+def distinct_fields(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """Never let a later field silently replace a hold or repository."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
+
+
+def valid_outcome(entry: Dict[str, Any]) -> bool:
+    """A PR outcome must survive a restart before we announce or record it."""
+    if entry.get("outcome") not in ("closed", "merged as is", "merged after changes"):
+        return False
+    actor = entry.get("outcome_by")
+    if "outcome_by" not in entry or (
+        actor is not None and (not isinstance(actor, str) or not actor.strip())
+    ):
+        return False
+    at = entry.get("outcome_at")
+    if not isinstance(at, str):
+        return False
+    try:
+        return datetime.fromisoformat(at.replace("Z", "+00:00")).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def valid_entry(entry: Any) -> bool:
+    """Check the state this runner can write. Older runs lack criteria."""
+    if not isinstance(entry, dict):
+        return False
+    phase = entry.get("phase")
+    if phase not in RETRYABLE + OPEN_PR + (
+        "pending",
+        "held",
+        "queued",
+        "running",
+        "ci",
+    ):
+        return False
+    fields = ["issue", "repo"]
+    if phase in ("queued", "running"):
+        fields.append("title")
+    if phase == "ci" or phase in OPEN_PR:
+        fields.extend(("head", "pr"))
+    elif any(k in entry for k in ("head", "pr", "ci_checks")):
+        return False
+    if phase == "ci":
+        count = entry.get("ci_checks")
+        if type(count) is not int or not 0 <= count < 60:
+            return False
+    if "outcome" in entry:
+        if phase not in OPEN_PR or not valid_outcome(entry):
+            return False
+        if "recorded" in entry and type(entry["recorded"]) is not bool:
+            return False
+        failures = entry.get("record_failures", 0)
+        if type(failures) is not int or failures < 0:
+            return False
+    elif any(
+        k in entry for k in ("recorded", "record_failures", "outcome_at", "outcome_by")
+    ):
+        return False
+    if "thread" in entry and not isinstance(entry["thread"], str):
+        return False
+    criteria = entry.get("criteria")
+    if criteria is not None and (
+        not isinstance(criteria, list)
+        or any(not isinstance(item, str) for item in criteria)
+    ):
+        return False
+    return all(isinstance(entry.get(k), str) and entry[k].strip() for k in fields)
+
+
 class State:
     """What the runner has done with each task, so a restart can carry on.
 
     One file per task: ``add`` can run while a long ``tick`` holds its own copy.
     """
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, validate: bool = False) -> None:
         self.directory = directory / "tasks"
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.tasks: Dict[str, Dict[str, Any]] = {
-            path.stem: json.loads(path.read_text())
-            for path in sorted(self.directory.glob("*.json"))
-        }
+        self.tasks: Dict[str, Dict[str, Any]] = {}
+        self.invalid = 0
+        # iterdir propagates a directory read failure. Never infer an empty queue
+        # when the whole directory was inaccessible.
+        for path in sorted(self.directory.iterdir()):
+            if path.suffix != ".json":
+                continue
+            try:
+                if not path.is_file() or path.is_symlink():
+                    raise ValueError("not a regular file")
+                entry = json.loads(path.read_text(), object_pairs_hook=distinct_fields)
+                if validate and not valid_entry(entry):
+                    raise ValueError("invalid record")
+                self.tasks[path.stem] = entry
+            except (OSError, ValueError, RecursionError) as exc:
+                if not validate:
+                    raise
+                self.invalid += 1
+                print(
+                    f"unreadable task {path.name!r} ({type(exc).__name__})",
+                    file=sys.stderr,
+                )
+
+    def require_complete(self) -> None:
+        if self.invalid:
+            raise SystemExit(
+                f"{self.invalid} unreadable or inconsistent task record(s); see stderr"
+            )
 
     def save(self, task_id: str) -> None:
         path = self.directory / f"{task_id}.json"
@@ -239,10 +337,11 @@ def add(config: Config, identifier: str, slug: str) -> str:
     issue = asyncio.run(fluxion_issue(identifier))
     if issue["status"].lower() in ("done", "cancelled"):
         raise SystemExit(f"{identifier} is {issue['status']}; not queued")
+    state = State(config.state_dir, validate=True)
+    state.require_complete()  # a missing attempt could change retry eligibility
     clone = clone_of(config, slug)
     commit = publish.git(clone, "rev-parse", "origin/HEAD").strip()
     task = build_task(config, slug, identifier, issue, commit)
-    state = State(config.state_dir)
     made = enqueue(config, state, task)
     entry = state.tasks.setdefault(made["task_id"], {})
     entry.update(issue=identifier, repo=slug, phase="queued", title=issue["title"])
@@ -273,7 +372,8 @@ def enqueue(config: Config, state: State, task: Dict[str, Any]) -> Dict[str, Any
             existing = json.loads(body)["task_id"]
             entry = state.tasks.get(existing, {})
             phase = entry.get("phase")
-            if phase not in RETRYABLE and entry.get("outcome") != "closed":
+            closed_pr = phase in OPEN_PR and entry.get("outcome") == "closed"
+            if phase not in RETRYABLE and not closed_pr:
                 who = phase or "not by this runner"
                 raise SystemExit(f"Already queued as {existing[:8]} ({who})")
     raise SystemExit("Five attempts at this commit came to nothing; not queued")
@@ -404,19 +504,44 @@ def card(entry: Dict[str, Any], run: Optional[Path], result: str) -> str:
     return "\n".join(lines)
 
 
+def github_read(*args: str) -> Any:
+    """Never let a stuck gh block this tick for the full service timeout."""
+    try:
+        result = subprocess.run(
+            ["gh", *args], capture_output=True, text=True, timeout=15
+        )
+        result.check_returncode()
+        return json.loads(result.stdout, object_pairs_hook=distinct_fields)
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
+        print(f"GitHub {args[0]} read failed ({type(exc).__name__})", file=sys.stderr)
+        return None
+
+
 def check_ci(slack: Slack, entry: Dict[str, Any], run: Optional[Path] = None) -> None:
-    """Actions runs, since the app may not read check runs."""
-    done = subprocess.run(
-        ["gh", "run", "list", "--repo", entry["repo"], "--commit", entry["head"]]
-        + ["--json", "name,status,conclusion"],
-        capture_output=True,
-        text=True,
+    """Count all attempts, even if GitHub never returns usable Actions data."""
+    runs = github_read(
+        "run",
+        "list",
+        "--repo",
+        entry["repo"],
+        "--commit",
+        entry["head"],
+        "--json",
+        "name,status,conclusion",
     )
-    if done.returncode != 0:
-        print(f"ci: {done.stderr.strip()[:300]}", file=sys.stderr)
-        return
-    runs = json.loads(done.stdout)
     entry["ci_checks"] += 1
+    if not isinstance(runs, list) or not all(
+        isinstance(r, dict)
+        and isinstance(r.get("status"), str)
+        and isinstance(r.get("name"), str)
+        and r["name"].strip()
+        and (
+            r["status"] != "completed"
+            or (isinstance(r.get("conclusion"), str) and r["conclusion"].strip())
+        )
+        for r in runs
+    ):
+        runs = []
     if runs and all(r["status"] == "completed" for r in runs):
         ran = [r for r in runs if r["conclusion"] not in NOT_RUN]
         failed = [r["name"] for r in ran if r["conclusion"] != "success"]
@@ -432,13 +557,30 @@ def check_ci(slack: Slack, entry: Dict[str, Any], run: Optional[Path] = None) ->
         slack.post(entry, card(entry, run, result))
     elif entry["ci_checks"] >= 60:
         entry["phase"] = "ci_unknown"
-        slack.post(entry, f"{entry['issue']} no CI result after an hour: {entry['pr']}")
+        slack.post(
+            entry, f"{entry['issue']} no CI result after 60 polls: {entry['pr']}"
+        )
 
 
 def outcome_of(entry: Dict[str, Any], pull: Dict[str, Any]) -> Optional[str]:
-    if pull["state"] == "CLOSED":
+    if pull.get("state") == "CLOSED":
+        if pull.get("mergedAt") is not None or pull.get("mergedBy") is not None:
+            return None
         return "closed"
-    if pull["state"] != "MERGED":
+    if pull.get("state") != "MERGED":
+        return None
+    items = pull.get("commits")
+    if (
+        not isinstance(items, list)
+        or not items
+        or not all(
+            isinstance(c, dict)
+            and isinstance(c.get("oid"), str)
+            and c["oid"].strip()
+            and isinstance(c.get("messageHeadline"), str)
+            for c in items
+        )
+    ):
         return None
     commits = [(c["oid"], c["messageHeadline"]) for c in pull["commits"]]
     ids = [oid for oid, _ in commits]
@@ -456,24 +598,30 @@ def record_outcome(
 ) -> None:
     """Once George merges or closes the pull request, write down which."""
     if "outcome" not in entry:
-        done = subprocess.run(
-            ["gh", "pr", "view", entry["pr"]]
-            + ["--json", "state,commits,mergedBy,mergedAt,closedAt"],
-            capture_output=True,
-            text=True,
+        pull = github_read(
+            "pr",
+            "view",
+            entry["pr"],
+            "--json",
+            "state,commits,mergedBy,mergedAt,closedAt",
         )
-        if done.returncode != 0:
-            print(f"pr: {done.stderr.strip()[:300]}", file=sys.stderr)
+        if not isinstance(pull, dict):
             return
-        pull = json.loads(done.stdout)
         outcome = outcome_of(entry, pull)
         if outcome is None:
             return
-        entry.update(
+        actor = pull.get("mergedBy")
+        if actor is not None and (not isinstance(actor, dict) or "login" not in actor):
+            return
+        result = dict(
             outcome=outcome,
-            outcome_at=pull["mergedAt"] or pull["closedAt"],
-            outcome_by=(pull["mergedBy"] or {}).get("login"),
+            outcome_at=pull.get("closedAt" if outcome == "closed" else "mergedAt"),
+            outcome_by=actor["login"] if actor else None,
         )
+        if not valid_outcome(result):
+            print("GitHub PR result incomplete, retrying next tick", file=sys.stderr)
+            return
+        entry.update(result)
         slack.post(entry, f"{entry['issue']} {outcome}: {entry['pr']}")
     try:
         issue = asyncio.run(fluxion_issue(entry["issue"]))
@@ -566,7 +714,7 @@ def tick(config: Config) -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        state = State(config.state_dir)
+        state = State(config.state_dir, validate=True)
         for task_id, entry in state.tasks.items():
             try:
                 if entry["phase"] == "running":  # an earlier tick was cut off
@@ -585,9 +733,20 @@ def tick(config: Config) -> None:
             entry = state.tasks.get(task["task_id"])
             # Only what `add` queued: it named the repository and wrote the prompt
             if entry and entry["phase"] == "queued" and entry["repo"] in config.repos:
+                if entry["repo"].lower() != str(task.get("target_repo")).lower() or (
+                    task.get("fluxion_issue")
+                    and task["fluxion_issue"] != entry["issue"]
+                ):
+                    print(
+                        f"task {task['task_id']!r} disagrees with DCT", file=sys.stderr
+                    )
+                    state.invalid += 1
+                    continue
                 run_one(config, state, slack, task)
                 state.save(task["task_id"])
                 break
+        # A partial tick must still trigger the existing OnFailure alert.
+        state.require_complete()
 
 
 def main() -> None:
@@ -608,9 +767,11 @@ def main() -> None:
             print("slack-bot is not on PATH; status is not posted", file=sys.stderr)
         tick(config)
     else:
-        for task_id, entry in State(config.state_dir).tasks.items():
+        records = State(config.state_dir, validate=True)
+        for task_id, entry in records.tasks.items():
             state = entry.get("outcome") or entry["phase"]
             print(task_id[:8], entry["issue"], state, entry.get("pr", ""))
+        records.require_complete()
 
 
 if __name__ == "__main__":
