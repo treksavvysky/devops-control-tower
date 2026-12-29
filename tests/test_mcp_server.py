@@ -148,6 +148,15 @@ def trace_dir():
             cfg_mod.settings = old
 
 
+def test_mcp_db_override_is_local_to_the_tools(db):
+    """Collecting this module must leave the API and worker on the same DB."""
+    from tests.conftest import TestSessionLocal
+
+    assert mcp_module._get_db() is db
+    assert db.get_bind().engine is _test_engine
+    assert db_base.SessionLocal is TestSessionLocal
+
+
 def _seed_queued_task(
     db: Session, objective="Test objective", operation="code_change", metadata=None
 ):
