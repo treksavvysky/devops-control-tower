@@ -52,6 +52,22 @@ TYPE_KEYWORDS = {
 }
 
 
+# Distinct deliverables can also contain a type keyword, e.g. "test patch"
+# and "disk image". An explicit title can still identify these by name.
+_TEST_DELIVERABLES = frozenset(
+    (
+        "dataset datasets build builds commit commits patch patches "
+        "pr prs link links trace traces"
+    ).split()
+)
+_NONVISUAL_IMAGES = frozenset(
+    (
+        "container containers docker oci digest digests "
+        "disk vm machine firmware boot iso"
+    ).split()
+)
+
+
 # Check the type and subtype (RFC 6838 section 4.2), not file contents or
 # registration. Parameters after the first semicolon do not name the type.
 _IMAGE_TYPE = re.compile(
@@ -135,25 +151,25 @@ def _match_by_type(
 ) -> Optional[CWOMArtifactModel]:
     """Find an artifact whose type fits the one kind the requirement names."""
     req_words = set(wanted)
-    # CWOM has separate dataset and container_image kinds. A word like
-    # "test" in "test dataset" or "image" in "container image digest" is
-    # insufficient to infer a log or picture. Require a title in such cases.
-    if req_words & {"dataset", "datasets"} or (
-        "data" in req_words and req_words & {"set", "sets"}
-    ):
-        return None
-    if req_words & {"image", "images"} and req_words & {
-        "container",
-        "containers",
-        "docker",
-        "oci",
-        "digest",
-        "digests",
-    }:
-        return None
     types = [t for t, keywords in TYPE_KEYWORDS.items() if req_words & keywords]
     if len(types) != 1:
         return None  # no kind named, or unclear which one is meant
+
+    # Only use the requested object for extra exclusions. "Test commit"
+    # names a commit, while "test results for a commit" can be a log.
+    subject = set()
+    for word in wanted:
+        if word in {"of", "for", "from", "on", "with", "by"}:
+            break
+        subject.add(word)
+    if types[0] == "log" and not subject & {"log", "logs"}:
+        if subject & _TEST_DELIVERABLES or (
+            "data" in subject and subject & {"set", "sets"}
+        ):
+            return None
+    if subject & {"image", "images"} and subject & _NONVISUAL_IMAGES:
+        return None
+
     for artifact in artifacts:
         if artifact.type != types[0]:
             continue

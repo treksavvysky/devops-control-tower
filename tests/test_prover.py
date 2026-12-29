@@ -352,3 +352,39 @@ def test_conflicting_title_cannot_win_by_type(
 )
 def test_negated_or_ambiguous_feature_needs_clearer_title(requirement, title):
     _assert_missing(requirement, _artifact(title))
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    ["Test code patch", "Test commit", "Test build", "Build for tests", "PR for tests"],
+)
+def test_request_for_a_deliverable_is_not_a_request_for_logs(requirement):
+    _assert_missing(requirement, _artifact("Execution log", "log", "text/plain"))
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    ["Disk image", "VM image", "Machine image", "Firmware image"],
+)
+def test_nonvisual_images_do_not_match_pictures(requirement):
+    _assert_missing(requirement, _artifact("Logo", "binary", "image/png"))
+
+
+@pytest.mark.parametrize(
+    "requirement, kind, media",
+    [
+        ("Screenshot of the dataset page", "binary", "image/png"),
+        ("Image of the Docker dashboard", "binary", "image/png"),
+        ("Test results for a commit", "log", "text/plain"),
+        ("Test log for a data set", "log", "text/plain"),
+        ("Test build log", "log", "text/plain"),
+    ],
+)
+def test_describing_a_subject_does_not_change_the_requested_kind(
+    requirement, kind, media
+):
+    _assert_found(
+        requirement,
+        _artifact("Attachment", kind, media),
+        "Matched by artifact type only",
+    )
