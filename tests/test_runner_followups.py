@@ -289,3 +289,39 @@ def test_next_tick_picks_up_after_an_overlong_call(rig, monkeypatch):
     rig.tick()
     rig.tick()
     assert rig.reads == [1, 2] and rig.started == rig.page * 2
+
+
+def test_slow_cursor_does_not_use_a_turn_or_start_a_late_read(rig, monkeypatch):
+    import followups
+
+    rig.populate(30)
+    rig.page = [rig.put(80)]
+    now = [0.0]
+    original = followups.advance
+
+    def slow(cursor, task_id):
+        original(cursor, task_id)
+        if task_id == ident(2):
+            now[0] = 90.18
+
+    monkeypatch.setattr(followups, "monotonic", lambda: now[0])
+    monkeypatch.setattr(followups, "advance", slow)
+    rig.tick()
+    assert rig.reads == [1] and rig.started == rig.page
+    assert rig.saved()[ident(2)]["ci_checks"] == 0
+    monkeypatch.setattr(followups, "advance", original)
+    rig.tick()
+    assert rig.reads == list(range(1, 26))
+
+
+def test_no_silent_loss_of_an_unknown_follow_up(rig, monkeypatch, capsys):
+    # Emulate an unexpected task type, e.g. a draft hold on a runner with no
+    # publication recovery. This tick still checks the independent queue.
+    rig.put(1, "held")
+    rig.page = [rig.put(2)]
+    monkeypatch.setattr(runner, "follow_up_ids", lambda _: iter([ident(1)]))
+    with pytest.raises(SystemExit):
+        rig.tick()
+    assert rig.started == rig.page
+    assert "unsupported follow-up" in capsys.readouterr().err
+    assert rig.saved()[ident(1)]["phase"] == "held"

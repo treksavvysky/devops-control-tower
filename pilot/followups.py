@@ -54,7 +54,7 @@ def routine_batch(
     # Compare with the previous ID even if it has since left the set.
     order = sorted(ids, key=lambda name: (name <= last, name))
     deadline = monotonic() + WINDOW_SECONDS
-    for task_id in order[:MAX_RECORDS]:
+    for index, task_id in enumerate(order[:MAX_RECORDS]):
         if monotonic() >= deadline:
             break
         if writable:
@@ -65,4 +65,13 @@ def routine_batch(
             except OSError:
                 on_error()
                 writable = False
+        if monotonic() >= deadline:
+            # The save alone may cross the deadline. Leave this record first
+            # next time, even when a full cycle takes a whole number of ticks.
+            if writable:
+                try:
+                    advance(cursor, order[index - 1])
+                except OSError:
+                    on_error()
+            break
         yield task_id

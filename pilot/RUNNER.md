@@ -92,6 +92,11 @@ if all 24 slots fit each time. A deferred CI check consumes no poll. Delays
 can extend the 60-poll window and defer notices. Inspect the PR directly
 when a decision cannot wait.
 
+A scheduled record this version cannot handle, such as a publication hold
+left by a newer runner, uses a turn and signals a partial tick. Preserve the
+hold and reconcile the versions. A cursor save that crosses the limit
+defers the read and restores the previous position when possible.
+
 An unreadable or unwritable cursor causes a partial tick and a journal
 message. The bounded pass can still run and the queue is still checked.
 Rotation may stall until the problem is resolved. Inspect the state

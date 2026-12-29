@@ -880,6 +880,10 @@ def tick(config: Config) -> None:
                 elif entry["phase"] in OPEN_PR and entry.get("recorded") is None:
                     record_outcome(config, slack, task_id, entry)
                 else:
+                    # A newer runner may have left a publication hold. Do not
+                    # silently consume its turn on an incompatible version.
+                    state.invalid += 1
+                    print(f"unsupported follow-up for {task_id!r}", file=sys.stderr)
                     continue
             except Exception as exc:  # one bad task must not stop the queue
                 print(f"{entry['issue']}: {exc}", file=sys.stderr)
