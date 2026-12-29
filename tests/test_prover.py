@@ -388,3 +388,34 @@ def test_describing_a_subject_does_not_change_the_requested_kind(
         _artifact("Attachment", kind, media),
         "Matched by artifact type only",
     )
+
+
+@pytest.mark.parametrize(
+    "requirement, kind, media",
+    [
+        ("Digest of the container image", "binary", "Image/PNG"),
+        ("Digest of Docker image", "binary", "image/png"),
+        ("SHA256 of the OCI image", "binary", "Image/PNG"),
+        ("Checksum for disk image", "binary", "Image/PNG"),
+        ("Copy of the VM image", "binary", "Image/PNG"),
+        ("Copy of the test dataset", "log", "text/plain"),
+    ],
+)
+def test_requested_kind_can_appear_after_the_preposition(requirement, kind, media):
+    _assert_missing(requirement, _artifact("Attachment", kind, media))
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["No TLS", "TLS disabled", "Disabled TLS", "Capture with no TLS"],
+)
+def test_explicit_absence_conflicts_with_a_required_feature(title):
+    _assert_missing("Screenshot with TLS", _artifact(title, "binary", "Image/PNG"))
+
+
+def test_unrelated_absence_does_not_negate_a_feature():
+    _assert_found(
+        "Screenshot with TLS",
+        _artifact("Capture with TLS and analytics disabled", "binary", "Image/PNG"),
+        "Matched by artifact type only",
+    )

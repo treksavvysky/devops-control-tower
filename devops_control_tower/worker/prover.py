@@ -96,15 +96,18 @@ def _choices(words: List[str]) -> Set[Tuple[str, str]]:
 
 
 def _features(words: List[str]) -> Tuple[Set[str], Set[str]]:
-    """Terms in with/without phrases. Mixed signals are ambiguous."""
+    """Terms in positive and negative phrases. Mixed signals are ambiguous."""
     positive: Set[str] = set()
     negative: Set[str] = set()
     group = None
-    for word in words:
+    for i, word in enumerate(words):
         if word == "with":
             group = positive
-        elif word == "without" or (word == "no" and group is positive):
+        elif word in {"without", "no", "disabled"}:
             group = negative
+            # Both "disabled TLS" and "TLS disabled" can appear in titles.
+            if word == "disabled" and i and words[i - 1] not in STOP_WORDS:
+                negative.add(words[i - 1])
         elif word == "but":
             group = None
         elif group is not None and word not in STOP_WORDS:
@@ -162,6 +165,10 @@ def _match_by_type(
         if word in {"of", "for", "from", "on", "with", "by"}:
             break
         subject.add(word)
+    # In "digest of the container image" the type keyword is in the
+    # second phrase. A bare prefix cannot rule out a competing kind.
+    if not subject & TYPE_KEYWORDS[types[0]]:
+        subject = req_words
     if types[0] == "log" and not subject & {"log", "logs"}:
         if subject & _TEST_DELIVERABLES or (
             "data" in subject and subject & {"set", "sets"}
