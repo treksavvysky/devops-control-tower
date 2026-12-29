@@ -195,24 +195,13 @@ class Prover:
             artifacts=artifacts,
         )
 
-        evidence_pack_id = str(uuid.uuid4())
-
-        # Write evidence to this attempt's own folder if store available
-        evidence_uri = None
-        if trace_store:
-            evidence_uri = self._write_evidence(
-                trace_store, run, task, result, evidence_pack_id
-            )
-
-        # Create EvidencePack record
         evidence_pack = self._create_evidence_pack(
             db=db,
             run=run,
             task=task,
             result=result,
-            evidence_uri=evidence_uri,
+            trace_store=trace_store,
             commit=commit,
-            evidence_pack_id=evidence_pack_id,
             proof_stage_run_id=proof_stage_run_id,
         )
 
@@ -414,82 +403,62 @@ class Prover:
             checks_skipped=checks_skipped,
         )
 
-    def _write_evidence(
-        self,
-        store: TraceStore,
-        run: CWOMRunModel,
-        task: TaskModel,
-        result: ProofResult,
-        evidence_pack_id: str,
-    ) -> str:
-        """Write evidence files to ``evidence/<evidence_pack_id>/``.
-
-        Returns:
-            URI to evidence folder
-        """
-        base = f"evidence/{evidence_pack_id}"
+    def _write_evidence(self, store: TraceStore, pack: CWOMEvidencePackModel) -> str:
+        """Export one proof attempt. Its database transaction can still roll back."""
+        base = f"evidence/{pack.id}"
         store.ensure_dir(base)
         store.ensure_dir(f"{base}/criteria")
 
-        # Write verdict.json
-        verdict_data = {
-            "verdict": result.verdict,
-            "verdict_reason": result.verdict_reason,
-            "evaluated_at": datetime.now(timezone.utc).isoformat(),
-            "evaluated_by": {
-                "kind": "system",
-                "id": self.prover_id,
-            },
-            "summary": {
-                "checks_passed": result.checks_passed,
-                "checks_failed": result.checks_failed,
-                "checks_skipped": result.checks_skipped,
-            },
+        # Each file can be read separately. Only the experimental exclusion
+        # is permanent. Other eligibility depends on the current review.
+        scope = {
+            "run_id": pack.for_run_id,
+            "evidence_pack_id": pack.id,
+            "proof_attempt_only": True,
         }
-        store.write_json(f"{base}/verdict.json", verdict_data)
+        if pack.meta.get("experiment"):
+            scope.update(experiment=pack.meta["experiment"], production_eligible=False)
 
-        # Write per-criterion results
-        for cr in result.criteria_results:
-            criterion_data = {
-                "criterion": cr.criterion,
-                "index": cr.index,
-                "status": cr.status,
-                "reason": cr.reason,
-                "evidence_refs": cr.evidence_refs,
-            }
+        counts = {
+            "checks_passed": pack.checks_passed,
+            "checks_failed": pack.checks_failed,
+            "checks_skipped": pack.checks_skipped,
+        }
+        store.write_json(
+            f"{base}/verdict.json",
+            {
+                **scope,
+                "verdict": pack.verdict,
+                "verdict_reason": pack.verdict_reason,
+                "evaluated_at": datetime.now(timezone.utc).isoformat(),
+                "evaluated_by": {
+                    "kind": pack.evaluated_by_kind,
+                    "id": pack.evaluated_by_id,
+                },
+                "summary": counts,
+            },
+        )
+        for criterion in pack.criteria_results:
             store.write_json(
-                f"{base}/criteria/criterion_{cr.index}.json", criterion_data
+                f"{base}/criteria/criterion_{criterion['index']}.json",
+                {**criterion, **scope},
             )
-
-        # Write collected evidence summary
-        collected_data = {
-            "evidence_collected": [
-                {
-                    "requirement": e.requirement,
-                    "index": e.index,
-                    "found": e.found,
-                    "artifact_uri": e.artifact_uri,
-                    "artifact_type": e.artifact_type,
-                    "notes": e.notes,
-                }
-                for e in result.evidence_collected
-            ],
-            "evidence_missing": result.evidence_missing,
-        }
-        store.write_json(f"{base}/collected.json", collected_data)
-
-        # Log event
+        store.write_json(
+            f"{base}/collected.json",
+            {
+                **scope,
+                "evidence_collected": pack.evidence_collected,
+                "evidence_missing": pack.evidence_missing,
+            },
+        )
         store.append_event(
             {
                 "event": "evidence_pack_created",
-                "evidence_pack_id": evidence_pack_id,
-                "verdict": result.verdict,
-                "checks_passed": result.checks_passed,
-                "checks_failed": result.checks_failed,
-                "checks_skipped": result.checks_skipped,
+                **scope,
+                "verdict": pack.verdict,
+                **counts,
             }
         )
-
         return f"{store.get_uri()}/{base}/"
 
     def _create_evidence_pack(
@@ -498,13 +467,12 @@ class Prover:
         run: CWOMRunModel,
         task: TaskModel,
         result: ProofResult,
-        evidence_uri: Optional[str],
+        trace_store: Optional[TraceStore],
         commit: bool = True,
-        evidence_pack_id: Optional[str] = None,
         proof_stage_run_id: Optional[str] = None,
     ) -> CWOMEvidencePackModel:
         """Create EvidencePack record in database."""
-        evidence_pack_id = evidence_pack_id or str(uuid.uuid4())
+        evidence_pack_id = str(uuid.uuid4())
 
         from .eligibility import EXPERIMENTAL_TAG, experiment_id
 
@@ -558,9 +526,15 @@ class Prover:
             checks_passed=result.checks_passed,
             checks_failed=result.checks_failed,
             checks_skipped=result.checks_skipped,
-            evidence_uri=evidence_uri,
             proof_stage_run_id=proof_stage_run_id,
         )
+
+        # Serialize the same classified pack that will be inserted. Preserve
+        # the existing order: export first, then persist in the caller's stage.
+        if trace_store:
+            evidence_pack.evidence_uri = self._write_evidence(
+                trace_store, evidence_pack
+            )
 
         db.add(evidence_pack)
 

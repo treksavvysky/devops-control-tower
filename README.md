@@ -49,6 +49,25 @@ Once the spine is proven, the rest of the tower (observability, multi-agent work
 - **Trace Storage**: Writes structured manifests, execution logs, and output artifacts under `/var/lib/dct/runs/{run_id}/` (configurable URI).
 - **Prover & Review Gate**: Evaluates execution outputs against acceptance criteria to generate an `EvidencePack` and trigger auto-approval or manual `ReviewDecision`.
 
+### Verify a proof file after handoff
+
+An evidence folder can survive a rollback. A retry writes a different folder,
+so two files can both say `pass` even though only one transaction committed.
+
+1. Read `run_id` and `evidence_pack_id` from the proof file. New
+   `verdict.json`, `collected.json`, criterion files and
+   `evidence_pack_created` events carry both IDs and `proof_attempt_only: true`.
+   Experimental proofs also carry `experiment` and `production_eligible: false`.
+   That exclusion is permanent. An absent flag never grants eligibility.
+2. With authorized access, read `GET /cwom/evidence-packs/{evidence_pack_id}`
+   or call `dct_get_evidence` with that ID. Check the returned pack's `id`,
+   `for_run.id`, `evidence_uri` and contents against the expected run and files.
+   For older files, start with the known run and follow its committed pack.
+   Missing or inconsistent evidence requires reconciliation.
+3. Check the current `production_eligibility` on that response and the review
+   before using the result. A file has no approval authority. Fluxion owns
+   acceptance.
+
 ### 🔗 DCT MCP Server
 - **Claude Code Integration**: Exposes 12 lifecycle, creation, observation, and review tools directly to Claude Code.
 - **Agent Executions**: Lets agents list, claim, work, and complete DCT tasks natively.
