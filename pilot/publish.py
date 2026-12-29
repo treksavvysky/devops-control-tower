@@ -106,4 +106,4 @@ def publish(
     )
     if done.returncode != 0:
         raise RuntimeError(f"gh pr create failed: {done.stderr.strip()[:300]}")
-    return done.stdout.strip().splitlines()[-1], head
+    return done.stdout.strip(), head

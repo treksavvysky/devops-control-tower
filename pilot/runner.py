@@ -157,7 +157,10 @@ def clone_of(config: Config, slug: str) -> Path:
 
 def default_branch(clone: Path) -> str:
     head = publish.git(clone, "symbolic-ref", "refs/remotes/origin/HEAD").strip()
-    return head.rsplit("/", 1)[-1]
+    prefix = "refs/remotes/origin/"
+    if not head.startswith(prefix) or head == prefix:
+        raise ValueError("cannot confirm the default branch on origin")
+    return head.removeprefix(prefix)
 
 
 async def fluxion(tool: str, arguments: Dict[str, Any]) -> str:
@@ -409,12 +412,14 @@ def finish(config: Config, state: State, slack: Slack, task_id: str) -> None:
         entry["phase"] = "publish_failed"
         slack.post(entry, f"{name} could not be published: {exc}. Patch at {patch}")
         return
-    follow_draft(slack, entry, url, head)
+    follow_draft(state, slack, task_id, url, head)
 
 
-def follow_draft(slack: Slack, entry: Dict[str, Any], url: str, head: str) -> None:
+def follow_draft(state: State, slack: Slack, task_id: str, url: str, head: str) -> None:
+    entry = state.tasks[task_id]
     del entry["pending_draft"]
     entry.update(phase="ci", pr=url, head=head, ci_checks=0)
+    state.save(task_id)
     slack.post(entry, f"{entry['issue']} draft pull request: {url}. Waiting for CI.")
 
 
@@ -430,11 +435,12 @@ def recover_draft(config: Config, state: State, slack: Slack, task_id: str) -> N
         header = publish.quiet(pull_request_body(entry, task_id, "")).splitlines()[0]
         url = draft_receipts.lookup(intent, header)
         if url:
-            follow_draft(slack, entry, url, intent["head"])
+            follow_draft(state, slack, task_id, url, intent["head"])
             return
         if intent["probes"] < draft_receipts.PROBES:
             return
     entry.update(phase="held", draft_alerted=True)
+    state.save(task_id)
     slack.post(
         entry,
         f"{entry['issue']} publication uncertain. Reconcile task {task_id} "
@@ -530,18 +536,17 @@ def outcome_of(entry: Dict[str, Any], pull: Dict[str, Any]) -> Optional[str]:
     return "merged as is" if as_is else "merged after changes"
 
 
-def record_outcome(
-    config: Config,
-    slack: Slack,
-    task_id: str,
-    entry: Dict[str, Any],
-    state: Optional[State] = None,
-) -> None:
-    """Once George merges or closes the pull request, write down which."""
-    key = f"dct-outcome-v1:{task_id}"
-    new_observation = not any(
-        k in entry for k in ("outcome", "record_failures", "outcome_key")
-    )
+class PendingNotice:
+    """Stage one PR result until the corresponding state is on disk."""
+
+    def __init__(self) -> None:
+        self.text: Optional[str] = None
+
+    def post(self, entry: Dict[str, Any], text: str) -> None:
+        self.text = text
+
+
+def observe_outcome(entry: Dict[str, Any], slack: PendingNotice) -> None:
     if "outcome" not in entry:
         done = subprocess.run(
             ["gh", "pr", "view", entry["pr"]]
@@ -562,50 +567,118 @@ def record_outcome(
             outcome_by=(pull["mergedBy"] or {}).get("login"),
         )
         slack.post(entry, f"{entry['issue']} {outcome}: {entry['pr']}")
-    if new_observation:
-        entry["outcome_key"] = key
-    if entry.get("outcome_key") != key:
-        entry["recorded"] = False
-        slack.post(
-            entry,
-            f"{entry['issue']} reconcile prior decision in Fluxion before retrying",
-        )
+
+
+def record_outcome(
+    config: Config,
+    slack: Slack,
+    task_id: str,
+    entry: Dict[str, Any],
+    state: Optional[State] = None,
+) -> None:
+    """Once George merges or closes the pull request, write down which."""
+    key = f"dct-outcome-v1:{task_id}"
+    new_observation = not any(
+        k in entry
+        for k in ("outcome", "record_failures", "outcome_key", "outcome_request")
+    )
+    if "outcome" not in entry:
+        notice = PendingNotice()
+        observe_outcome(entry, notice)
+        if notice.text is None:
+            return
+        if new_observation:
+            entry.update(outcome_key=key, outcome_request=None)
+        if state is not None:
+            state.save(task_id)
+        slack.post(entry, notice.text)
+    failures = entry.get("record_failures", 0)
+    if (
+        entry.get("outcome_key") != key
+        or "outcome_request" not in entry
+        or not valid_request(task_id, entry)
+        or type(failures) is not int
+        or not 0 <= failures < 60
+    ):
+        hold_decision(state, slack, task_id, entry)
         return
+    # Count an interrupted attempt before either network call. A successful
+    # response confirms this attempt, so only earlier failures remain.
+    entry["record_failures"] = failures + 1
     if state is not None:
         state.save(task_id)
     try:
-        receipt = asyncio.run(asyncio.wait_for(log_outcome(task_id, entry), timeout=15))
-        entry["outcome_receipt"] = receipt
-        entry["recorded"] = True
-    except Exception as exc:  # retried next tick
-        entry["record_failures"] = entry.get("record_failures", 0) + 1
+        receipt = asyncio.run(
+            asyncio.wait_for(log_outcome(state, task_id, entry), timeout=15)
+        )
+    except Exception as exc:
         print(f"{entry['issue']} Fluxion receipt unconfirmed: {exc}", file=sys.stderr)
         if entry["record_failures"] >= 60:
-            entry["recorded"] = False
-            slack.post(
-                entry,
-                f"{entry['issue']} Check Fluxion for task {task_id} before retrying.",
-            )
+            hold_decision(state, slack, task_id, entry)
+        return
+    entry.update(outcome_receipt=receipt, recorded=True, record_failures=failures)
 
 
-async def log_outcome(task_id: str, entry: Dict[str, Any]) -> str:
-    issue = await fluxion_issue(entry["issue"])
-    return await fluxion(
-        "create_change_log",
-        {
-            "requestKey": entry["outcome_key"],
-            "type": "Decision",
-            "issueId": issue["id"],
-            "productId": issue["productId"],
-            "approvedBy": entry["outcome_by"] or "not recorded",
-            "description": (
-                f"DCT runner: the draft pull request for {entry['issue']} "
-                f"was {entry['outcome']} at {entry['outcome_at']}: "
-                f"{entry['pr']} (task {task_id}). Written by the runner; "
-                "the issue's status and criteria were not changed."
-            ),
-        },
+def hold_decision(
+    state: Optional[State], slack: Slack, task_id: str, entry: Dict[str, Any]
+) -> None:
+    entry["recorded"] = False
+    if state is not None:
+        state.save(task_id)
+    slack.post(
+        entry, f"{entry['issue']} reconcile task {task_id} in Fluxion before retrying"
     )
+
+
+def decision(
+    task_id: str, entry: Dict[str, Any], issue_id: str, product_id: Optional[str]
+) -> Dict[str, Any]:
+    return {
+        "requestKey": entry["outcome_key"],
+        "type": "Decision",
+        "issueId": issue_id,
+        "productId": product_id,
+        "approvedBy": entry["outcome_by"] or "not recorded",
+        "description": (
+            f"DCT runner: the draft pull request for {entry['issue']} "
+            f"was {entry['outcome']} at {entry['outcome_at']}: "
+            f"{entry['pr']} (task {task_id}). Written by the runner; "
+            "the issue's status and criteria were not changed."
+        ),
+    }
+
+
+def valid_request(task_id: str, entry: Dict[str, Any]) -> bool:
+    request = entry["outcome_request"]
+    if request is None:
+        return True  # issue details not yet obtained
+    if not isinstance(request, dict):
+        return False
+    issue_id, product_id = request.get("issueId"), request.get("productId")
+    return bool(
+        isinstance(issue_id, str)
+        and issue_id.strip()
+        and (product_id is None or isinstance(product_id, str) and product_id.strip())
+        and request == decision(task_id, entry, issue_id, product_id)
+    )
+
+
+async def log_outcome(
+    state: Optional[State], task_id: str, entry: Dict[str, Any]
+) -> str:
+    # A transfer can change the product between attempts. A keyed retry needs
+    # the original payload, including an originally absent product.
+    if entry["outcome_request"] is None:
+        issue = await fluxion_issue(entry["issue"])
+        entry["outcome_request"] = decision(
+            task_id, entry, issue["id"], issue["productId"]
+        )
+        if not valid_request(task_id, entry):
+            entry["outcome_request"] = None
+            raise ValueError("cannot confirm Fluxion issue scope")
+        if state is not None:
+            state.save(task_id)
+    return await fluxion("create_change_log", entry["outcome_request"])
 
 
 async def queued(config: Config) -> List[Dict[str, Any]]:

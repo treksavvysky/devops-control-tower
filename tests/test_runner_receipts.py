@@ -241,7 +241,16 @@ def test_bounded_probes_do_not_block_a_neighbor(rig, matches):
     other = runner.State(rig.config.state_dir)
     other.tasks["next"] = dict(phase="queued", issue="A-2", title="Two", repo="o/r")
     other.save("next")
-    rig.queue = [dict(task_id="next", target_repo="o/r", fluxion_issue="A-2")]
+    rig.queue = [
+        dict(
+            task_id="next",
+            target_repo="o/r",
+            fluxion_issue="A-2",
+            status="queued",
+            operation="code_change",
+            queued_at="2026-12-03T12:00:00Z",
+        )
+    ]
     rig.tick()
     assert rig.started == rig.queue
     rig.queue = []
@@ -455,3 +464,151 @@ def test_unsupported_server_is_visible_and_eventually_stops(audit, capsys):
     audit.tick()
     assert audit.saved()["recorded"] is False
     assert not audit.sent and len(audit.messages) == 2
+
+
+@pytest.mark.parametrize("old_product", ["alpha", None])
+def test_retry_uses_frozen_issue_scope(audit, monkeypatch, old_product):
+    reads = []
+
+    async def moved(_):
+        reads.append(True)
+        return {"id": "i", "productId": old_product if len(reads) == 1 else "beta"}
+
+    monkeypatch.setattr(runner, "fluxion_issue", moved)
+    reply = audit.reply
+    audit.reply = Cut()
+    with pytest.raises(Cut):
+        audit.tick()
+    audit.reply = reply
+    audit.tick()
+    first, second = audit.sent
+    assert first["productId"] == old_product and first == second
+    assert len(reads) == 1
+    assert all(saved["outcome_request"] == first for saved in audit.before)
+    assert audit.saved()["recorded"] is True
+
+
+def test_process_exit_consumes_one_audit_attempt(audit):
+    audit.reply = Cut()
+    for n in range(60):
+        with pytest.raises(Cut):
+            audit.tick()
+        assert audit.saved()["record_failures"] == n + 1
+    audit.tick()
+    audit.tick()
+    assert len(audit.sent) == 60
+    assert audit.saved()["recorded"] is False
+    assert len(audit.messages) == 2
+
+
+def test_two_returned_links_require_readback(rig):
+    rig.after = URL + "\n" + URL + "1\n"
+    rig.tick()
+    assert rig.saved()["phase"] == "held" and "pr" not in rig.saved()
+    rig.tick()
+    assert rig.saved()["pr"] == URL
+    assert rig.calls == ["push", "gh pr create", "gh pr list"]
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        {},
+        {"issueId": 1},
+        {"requestKey": "other"},
+        {"type": "Deployment"},
+        {"approvedBy": "other"},
+        {"description": "other"},
+        {"extra": True},
+    ],
+)
+def test_inconsistent_saved_request_stops_a_retry(audit, corrupt):
+    audit.reply = TimeoutError()
+    audit.tick()
+    audit.store(outcome_request={**audit.sent[0], **corrupt} if corrupt else {})
+    audit.tick()
+    assert len(audit.sent) == 1 and audit.saved()["recorded"] is False
+
+
+def test_no_send_if_request_cannot_be_saved(audit, monkeypatch):
+    old = runner.State.save
+
+    def fail(self, key):
+        if self.tasks[key].get("outcome_request"):
+            raise OSError("full")
+        old(self, key)
+
+    monkeypatch.setattr(runner.State, "save", fail)
+    with pytest.raises(OSError):
+        audit.tick()
+    assert not audit.sent
+
+
+def test_failed_read_retries_only_before_first_write(audit, monkeypatch):
+    responses = iter([None, dict(id="i", productId=None)])
+
+    async def read(_):
+        value = next(responses)
+        if value is None:
+            raise TimeoutError()
+        return value
+
+    monkeypatch.setattr(runner, "fluxion_issue", read)
+    audit.tick()
+    assert not audit.sent and audit.saved()["record_failures"] == 1
+    audit.tick()
+    assert len(audit.sent) == 1 and audit.saved()["recorded"] is True
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_notices_cannot_consume_recovered_pr(rig, monkeypatch, direct):
+    if direct:
+        rig.after = URL
+    else:
+        with pytest.raises(Cut):
+            rig.tick()
+        rig.matches = []
+        rig.tick()
+        rig.tick()
+        rig.matches = [rig.draft]
+
+    def stop(_entry, _text):
+        raise Cut()
+
+    with monkeypatch.context() as m:
+        m.setattr(runner, "Slack", lambda _: SimpleNamespace(post=stop))
+        with pytest.raises(Cut):
+            rig.tick()
+    assert rig.saved()["phase"] == "ci"
+    rig.tick()
+    assert rig.saved()["phase"] == "ready"
+    assert rig.calls.count("push") == 1
+
+
+def test_interruption_in_decision_notice_preserves_observation(audit, monkeypatch):
+    def stop(_entry, _text):
+        raise Cut()
+
+    with monkeypatch.context() as m:
+        m.setattr(runner, "Slack", lambda _: SimpleNamespace(post=stop))
+        with pytest.raises(Cut):
+            audit.tick()
+    assert audit.saved()["outcome"] == "closed"
+    audit.tick()
+    assert audit.saved()["recorded"] is True and audit.calls == ["gh pr view"]
+    assert len(audit.sent) == 1 and not audit.messages
+
+
+@pytest.mark.parametrize("branch", ["main", "release/stable", "refs/heads/nested"])
+def test_publication_keeps_the_complete_default_branch(tmp_path, monkeypatch, branch):
+    def ref(*_):
+        return f"refs/remotes/origin/{branch}\n"
+
+    monkeypatch.setattr(publish, "git", ref)
+    assert runner.default_branch(tmp_path) == branch
+
+
+def test_unexpected_remote_cannot_supply_the_base(tmp_path, monkeypatch):
+    monkeypatch.setattr(publish, "git", lambda *_: "refs/remotes/other/main")
+    with pytest.raises(ValueError):
+        runner.default_branch(tmp_path)
