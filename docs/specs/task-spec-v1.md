@@ -134,6 +134,11 @@ failed write or reply construction rolls those changes back. A lost connection
 after commit can still hide success from the caller. Supply an `idempotency_key`
 and retry with the same key to recover the existing task ID on conflict.
 
+For in-memory SQLite, the server keeps one database connection. A second
+request while that connection is in use gets a pool timeout immediately.
+Retry after the active request finishes. File-backed SQLite and PostgreSQL
+use separate connections for concurrent sessions.
+
 ---
 
 ## Policy Error Codes

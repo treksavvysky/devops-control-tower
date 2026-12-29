@@ -2,12 +2,15 @@
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pytest
 from sqlalchemy import event, func, select
 
 from devops_control_tower import api, mcp
 from devops_control_tower.api import app
+from devops_control_tower.cwom import task_adapter
 from devops_control_tower.db import base
 from devops_control_tower.db.audit_service import AuditService
 from devops_control_tower.db.cwom_models import CWOMContextPacketModel, CWOMRepoModel
@@ -232,15 +235,22 @@ def test_mcp_retry_preserves_literal_null_idempotency_key(sessions):
     assert _mcp(idempotency_key=None)["success"]
 
 
-def test_another_request_cannot_see_or_commit_an_inflight_task(tmp_path, monkeypatch):
-    # Use the configured file SQLite engine. Test fixtures sharing the same
-    # in-memory connection cannot model concurrent request isolation.
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/queue.db")
+@contextmanager
+def _configured_sqlite(url, monkeypatch):
+    # Exercise DCT's configured pools, independently of our test fixtures.
+    monkeypatch.setenv("DATABASE_URL", url)
     monkeypatch.setattr(base, "_engine", None)
     engine = base.get_engine()
     base.Base.metadata.create_all(engine)
     sessions = base.get_session_local()
     monkeypatch.setattr(mcp, "_get_db", sessions)
+    try:
+        yield sessions
+    finally:
+        engine.dispose()
+
+
+def test_another_request_cannot_see_or_commit_an_inflight_task(tmp_path, monkeypatch):
     seen = []
 
     def fail(self, **kwargs):
@@ -250,9 +260,28 @@ def test_another_request_cannot_see_or_commit_an_inflight_task(tmp_path, monkeyp
         raise RuntimeError("injected creation failure")
 
     monkeypatch.setattr(AuditService, "log_create", fail)
-    try:
+    with _configured_sqlite(f"sqlite:///{tmp_path}/queue.db", monkeypatch) as sessions:
         assert _mcp()["error"]["code"] == "ENQUEUE_TASK_ERROR"
         assert seen == [0]
         assert not any(_counts(sessions).values())
-    finally:
-        engine.dispose()
+
+
+@pytest.mark.parametrize("url", ["sqlite://", "sqlite:///:memory:"])
+def test_shared_memory_refuses_overlapping_checkout_and_allows_retry(url, monkeypatch):
+    other = dict(idempotency_key="other", create_cwom=False)
+    responses = []
+
+    def overlap(*args):
+        # A second enqueue must not commit the first one's pending writes.
+        responses.append(pool.submit(_mcp, **other).result(timeout=2))
+        raise RuntimeError("injected CWOM failure")
+
+    with _configured_sqlite(url, monkeypatch) as sessions:
+        with ThreadPoolExecutor(1) as pool, monkeypatch.context() as patch:
+            patch.setattr(task_adapter, "task_to_cwom", overlap)
+            assert _mcp()["error"]["code"] == "ENQUEUE_TASK_ERROR"
+        assert len(responses) == 1 and not responses[0]["success"]
+        assert not any(_counts(sessions).values())
+        assert _mcp()["success"]
+        assert _mcp(**other)["success"]
+        assert _counts(sessions)["tasks"] == 2
