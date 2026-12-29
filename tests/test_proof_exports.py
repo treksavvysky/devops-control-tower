@@ -10,7 +10,7 @@ from devops_control_tower.db.cwom_models import CWOMEvidencePackModel
 from devops_control_tower.worker import pipeline
 from tests.test_lease_fencing import _enqueue, _mcp_claim, backend  # noqa: F401
 from tests.test_lifecycle_atomicity import _complete, _report
-from tests.test_proof_stage import _recover
+from tests.test_proof_stage import _records, _recover
 
 
 def _root(run_id):
@@ -99,3 +99,38 @@ def test_retry_gets_a_distinct_attempt_id(backend, monkeypatch):  # noqa: F811
         assert data["evidence_pack_id"] == key
         assert data["proof_attempt_only"] is True
         assert data["production_eligible"] is False
+
+
+def test_type_only_candidate_survives_completion_and_export(backend):  # noqa: F811
+    requirement = "Approval document signed by a second reviewer"
+    task_id = _enqueue(
+        metadata={"acceptance_criteria": [], "evidence_requirements": [requirement]}
+    )
+    claim = _mcp_claim(task_id)
+    generation = claim["claim_generation"]
+    assert _report(task_id, generation, title="Stub Output")["success"]
+    done = _complete(task_id, generation)
+    assert done["success"] and done["task_status"] == "completed"
+    pack_id = done["evidence_pack"]["id"]
+    folder = _root(claim["run_id"]) / "evidence" / pack_id
+    # The fixture permits automatic approval on pass only.
+    backend["restart"]()
+    state = _records(backend, claim["run_id"])
+    assert state["run"] == state["issue"] == "under_review"
+    assert state["reviews"] == []
+    with backend["SM"]() as db:
+        pack = db.get(CWOMEvidencePackModel, pack_id)
+        exported = json.loads((folder / "collected.json").read_text())
+        verdict = json.loads((folder / "verdict.json").read_text())
+        assert verdict["verdict"] == pack.verdict == "partial"
+        assert verdict["summary"] == {
+            "checks_passed": 2,
+            "checks_failed": 0,
+            "checks_skipped": 1,
+        }
+        assert exported["evidence_missing"] == pack.evidence_missing == []
+        assert exported["evidence_collected"] == pack.evidence_collected
+        [item] = pack.evidence_collected
+        assert item["found"] and item["artifact_uri"] and item["artifact_type"] == "doc"
+        assert item["requirement"] == requirement
+        assert "Stub Output" in item["notes"] and "person must confirm" in item["notes"]

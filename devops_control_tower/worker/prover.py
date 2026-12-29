@@ -6,13 +6,13 @@ Step 4: Prove → Evidence Pack
 v0 Automated Checks:
 - Run completed successfully (status=done)
 - No execution errors (failure=null)
-- Evidence requirements satisfied (artifacts exist)
+- Evidence requirements matched by title (type alone needs confirmation)
 - Acceptance criteria (marked as "unverified" in v0, v1+ uses LLM)
 
 Verdict Logic:
 - FAIL: Run failed or errored
-- PARTIAL: Some evidence missing or acceptance criteria unverified
-- PASS: All evidence present, nothing unverified, run succeeded
+- PARTIAL: Missing or type-only evidence, or unverified acceptance criteria
+- PASS: All required titles matched, nothing unverified, run succeeded
 """
 from __future__ import annotations
 
@@ -77,8 +77,12 @@ def _title_fits(requirement: str, title: str) -> bool:
 def _match_by_type(
     req_words: Set[str], artifacts: List[CWOMArtifactModel]
 ) -> Optional[CWOMArtifactModel]:
-    """Find an artifact whose type fits the one kind the requirement names."""
+    """Suggest a candidate for human confirmation, never proof on its own."""
     types = [t for t, keywords in TYPE_KEYWORDS.items() if req_words & keywords]
+    # In "screenshot of the documentation page" the document is the
+    # subject. Only an image can be the requested screenshot.
+    if req_words & {"screenshot", "screenshots"}:
+        types = ["binary"]
     if len(types) != 1:
         return None  # no kind named, or unclear which one is meant
     for artifact in artifacts:
@@ -106,7 +110,7 @@ class CriterionResult:
 
 @dataclass
 class EvidenceItem:
-    """An item of evidence collected."""
+    """An artifact can be found without satisfying the requirement."""
 
     requirement: str
     index: int
@@ -289,6 +293,7 @@ class Prover:
         criteria_results: List[CriterionResult] = []
         evidence_collected: List[EvidenceItem] = []
         evidence_missing: List[str] = []
+        type_only: List[str] = []
 
         # Check 1: Run status
         run_succeeded = run.status == "done"
@@ -312,7 +317,7 @@ class Prover:
 
             # Try to match by title, then by type
             found_artifact = None
-            matched_by = "Matched artifact"
+            by_type = False
 
             # Check exact title match
             if req_lower in artifact_map:
@@ -328,9 +333,19 @@ class Prover:
             # Check for type matches (e.g., "pytest output" -> "log" type)
             if not found_artifact:
                 found_artifact = _match_by_type(set(_words(requirement)), artifacts)
-                matched_by = "Matched by artifact type only"
+                by_type = found_artifact is not None
 
             if found_artifact:
+                if by_type:
+                    notes = (
+                        f"Matched by artifact type only: {found_artifact.title}. "
+                        "A person must confirm that it meets the requirement."
+                    )
+                    type_only.append(requirement)
+                    checks_skipped += 1
+                else:
+                    notes = f"Matched artifact: {found_artifact.title}"
+                    checks_passed += 1
                 evidence_collected.append(
                     EvidenceItem(
                         requirement=requirement,
@@ -338,10 +353,9 @@ class Prover:
                         found=True,
                         artifact_uri=found_artifact.uri,
                         artifact_type=found_artifact.type,
-                        notes=f"{matched_by}: {found_artifact.title}",
+                        notes=notes,
                     )
                 )
-                checks_passed += 1
             else:
                 evidence_collected.append(
                     EvidenceItem(
@@ -377,11 +391,20 @@ class Prover:
             )
             if has_failure and isinstance(run.failure, dict):
                 verdict_reason += f": {run.failure.get('message', 'Unknown error')}"
-        elif evidence_missing:
+        elif evidence_missing or type_only:
             verdict = "partial"
-            verdict_reason = f"Missing evidence: {', '.join(evidence_missing)}"
-            if checks_skipped > 0:
-                verdict_reason += f" ({checks_skipped} acceptance criteria unverified)"
+            reasons = []
+            if evidence_missing:
+                reasons.append(f"Missing evidence: {', '.join(evidence_missing)}")
+            if type_only:
+                reasons.append(
+                    f"A person must confirm type-only matches: {', '.join(type_only)}"
+                )
+            verdict_reason = ". ".join(reasons)
+            if criteria_results:
+                verdict_reason += (
+                    f" ({len(criteria_results)} acceptance criteria unverified)"
+                )
         elif checks_skipped > 0:
             verdict = "partial"
             verdict_reason = (
