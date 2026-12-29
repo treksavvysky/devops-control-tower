@@ -19,7 +19,8 @@ Use command mode for analysis, docs and ops. Only an agent with an
 edit or a request to collect a file named `changes.patch` is refused before
 claim. The task stays queued. Inspect the original submission and reconcile
 it with the operator before retrying. No automatic conversion to a model
-call occurs.
+call occurs. A command with a nested `inputs.launch.prompt` is ambiguous
+and also stays queued. Use the top-level `inputs.prompt` for a model.
 
 ## The container
 
@@ -40,7 +41,9 @@ A `code_change` task also gives the agent editing tools. It works on its own cop
 An empty or missing edit produces a failed result and no patch. The
 container report preserves the error. The executor keeps zero-byte output
 sizes in the report, omits those empty uploads and reports a collection
-failure if no earlier error explained them.
+failure if no earlier error explained them. When collection and the agent
+both fail, the report keeps both reasons. Give each standalone run a new
+`--out` directory. The executor leaves files from earlier runs alone.
 
 Use `--read-only PATH` to give the agent the project's test tools, such as a virtual environment and the Python it was made from.
 

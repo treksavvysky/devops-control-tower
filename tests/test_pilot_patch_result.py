@@ -138,3 +138,41 @@ def test_malformed_command_collection_is_refused_before_claim(collect):
     launch = {"argv": ["true"], "collect": collect}
     with pytest.raises(run_task.TaskRefused, match="collect"):
         run_task.launch_of(task("analysis", launch=launch), None)
+
+
+@pytest.mark.parametrize("prompt", ["nested", "", None, 42])
+@pytest.mark.parametrize("agent", [None, object()])
+def test_command_launch_never_selects_the_model(prompt, agent):
+    launch = {"argv": ["true"], "prompt": prompt}
+    with pytest.raises(run_task.TaskRefused, match="inputs.prompt"):
+        run_task.launch_of(task("analysis", launch=launch), agent)
+
+
+@pytest.mark.parametrize(
+    "raw, reason",
+    [
+        ("no structured reply", "no readable reply"),
+        (json.dumps({"is_error": True, "result": "agent stopped"}), "agent stopped"),
+        (json.dumps({"is_error": False, "result": None}), "no readable reply"),
+        (json.dumps({"is_error": 0, "result": "bad flag"}), "no readable reply"),
+    ],
+)
+@pytest.mark.parametrize("collector", [None, "output limit"])
+def test_bad_replies_retain_the_original_collection_error(raw, reason, collector):
+    result = sandbox.Result(0, False, True, 0.25, raw, False, {}, collector)
+    run_task.ClaudeCode._read_reply(result)
+    assert "report.md" not in result.files
+    assert reason in result.collect_error
+    if collector:
+        assert collector in result.collect_error
+
+
+@pytest.mark.parametrize(
+    "models, expected", [(42, []), ({"b": {}, "a": {}}, ["a", "b"])]
+)
+def test_optional_usage_cannot_hide_an_agent_failure(models, expected):
+    raw = json.dumps({"is_error": True, "result": "failed", "modelUsage": models})
+    result = sandbox.Result(1, False, True, 0.25, raw, False, {}, "output limit")
+    run_task.ClaudeCode._read_reply(result)
+    assert result.collect_error == "output limit; the agent failed: failed"
+    assert result.enforced["agent"]["models"] == expected

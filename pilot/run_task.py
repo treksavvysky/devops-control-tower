@@ -112,18 +112,28 @@ class ClaudeCode:
     @staticmethod
     def _read_reply(result: sandbox.Result) -> None:
         """Turn the CLI's JSON reply into report.md and usage figures."""
+
+        def failure(reason: str) -> None:
+            previous = result.collect_error
+            result.collect_error = f"{previous}; {reason}" if previous else reason
+
         replies = [line for line in result.log.splitlines() if line.startswith("{")]
         try:
             reply = json.loads(replies[-1])
             text, failed = reply["result"], reply["is_error"]
+            if not isinstance(text, str) or not isinstance(failed, bool):
+                raise ValueError("invalid result or is_error")
         except (IndexError, KeyError, ValueError):
-            result.collect_error = "the agent gave no readable reply"
+            failure("the agent gave no readable reply")
             return
         keep = ("num_turns", "duration_ms", "total_cost_usd", "permission_denials")
         result.enforced["agent"] = {name: reply.get(name) for name in keep}
-        result.enforced["agent"]["models"] = sorted(reply.get("modelUsage") or {})
+        models = reply.get("modelUsage")
+        result.enforced["agent"]["models"] = (
+            sorted(models) if isinstance(models, dict) else []
+        )
         if failed:
-            result.collect_error = f"the agent failed: {text[:300]}"
+            failure(f"the agent failed: {text[:300]}")
         else:
             result.files["report.md"] = text.encode()
 
@@ -175,6 +185,8 @@ def launch_of(task: Dict[str, Any], agent: Optional[ClaudeCode]) -> Dict[str, An
         raise TaskRefused("a code_change needs inputs.prompt and an editing agent")
     elif not isinstance(launch, dict) or not launch.get("argv"):
         raise TaskRefused("the task has neither inputs.prompt nor inputs.launch.argv")
+    elif "prompt" in launch:
+        raise TaskRefused("a model prompt belongs in inputs.prompt, not inputs.launch")
     elif not isinstance(launch.get("collect", []), list) or any(
         not isinstance(name, str) for name in launch.get("collect", [])
     ):
