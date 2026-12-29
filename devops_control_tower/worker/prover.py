@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 # Words that say nothing about which artifact a requirement asks for
 STOP_WORDS = frozenset("a an and by for from in of on the to with".split())
 
+# In these phrases an otherwise optional word identifies the action or plan.
+# A leading article (e.g. "A migration log") is still optional.
+TITLE_PAIRS = frozenset({("opt", "in"), ("sign", "in"), ("plan", "a")})
+
 # Requirement words that allow a match by artifact type instead of title
 TYPE_KEYWORDS = {
     "log": frozenset({"test", "tests", "pytest"}),
@@ -65,6 +69,11 @@ def _title_fits(requirement: str, title: str) -> bool:
     wanted, present = _words(requirement), _words(title)
     meaningful = set(wanted) - STOP_WORDS
     if not meaningful or not meaningful <= set(present):
+        return False
+    # Require the adjacent words, not a stray "in" or "a" elsewhere. This
+    # deliberately treats ambiguous "plan a ..." as a possible plan label.
+    pairs = TITLE_PAIRS.intersection(zip(wanted, wanted[1:]))
+    if pairs and not pairs.issubset(zip(present, present[1:])):
         return False
     numbers = [w for w in wanted if re.search(r"\d", w)]
     in_title = [w for w in present if re.search(r"\d", w)]

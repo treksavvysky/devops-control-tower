@@ -147,3 +147,35 @@ def test_type_match_says_so(requirement, type, media_type):
 )
 def test_type_that_does_not_fit_is_missing(requirement, type, media_type):
     _assert_missing(requirement, _artifact("Attachment", type, media_type))
+
+
+@pytest.mark.parametrize(
+    "requirement, title",
+    [
+        ("Opt-in", "Opt-out record"),
+        ("Sign-in log", "Sign-out log"),
+        ("Plan A results", "Plan B results"),
+        ("opt IN", "Opt out in January"),
+        ("sign_in LOG", "Sign-out log in the source"),
+        ("plan a results", "A report of Plan B results"),
+        ("Daily sign-in log", "Daily sign-out log"),
+    ],
+)
+def test_short_words_that_identify_the_requested_evidence(requirement, title):
+    _assert_missing(requirement, _artifact(title))
+
+
+@pytest.mark.parametrize(
+    "requirement, title",
+    [
+        ("A migration log", "Migration log"),
+        ("a migration log", "Migration log"),
+        ("A log of the migration", "migration-log.txt"),
+        ("A sign-in log", "Daily SIGN_IN log"),
+        ("Opt-in", "Final opt in record"),
+        ("Plan A results", "plan-a-results.csv"),
+        ("Sign-in log 2026-01-12", "sign_in_log_2026-01-12.json"),
+    ],
+)
+def test_articles_and_whole_word_pairs_still_match(requirement, title):
+    _assert_found(requirement, _artifact(title), "Matched artifact")
