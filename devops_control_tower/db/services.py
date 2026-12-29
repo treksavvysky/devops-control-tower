@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Union
 
 from sqlalchemy import desc
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 
@@ -331,7 +332,7 @@ class TaskService:
             if existing:
                 return TaskCreateResult(task=existing, created=False)
 
-        db_task = TaskModel(
+        values = dict(
             version=task_spec.version,
             idempotency_key=task_spec.idempotency_key,
             # requested_by
@@ -359,7 +360,27 @@ class TaskService:
             trace_id=trace_id,
         )
 
-        self.db.add(db_task)
+        if task_spec.idempotency_key:
+            # Another enqueue can win after the lookup while its CWOM writes
+            # are still private. Only the key conflict is a replay. Let other
+            # constraint failures abort the whole transaction.
+            dialect = self.db.get_bind().dialect.name
+            insert = sqlite.insert if dialect == "sqlite" else postgresql.insert
+            statement = (
+                insert(TaskModel)
+                .values(**values)
+                .on_conflict_do_nothing(index_elements=[TaskModel.idempotency_key])
+                .returning(TaskModel)
+            )
+            db_task = self.db.scalars(statement).one_or_none()
+            if db_task is None:
+                existing = self.get_task_by_idempotency_key(task_spec.idempotency_key)
+                if existing is None:
+                    raise RuntimeError("Conflicting task disappeared")
+                return TaskCreateResult(task=existing, created=False)
+        else:
+            db_task = TaskModel(**values)
+            self.db.add(db_task)
         self.db.commit()
         self.db.refresh(db_task)
         return TaskCreateResult(task=db_task, created=True)

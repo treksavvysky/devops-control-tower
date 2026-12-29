@@ -4,6 +4,7 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -133,6 +134,16 @@ def test_overlong_ref_rejected_before_writes(sessions, enqueue):
     assert not any(_counts(sessions).values())
 
 
+def _assert_conflict(duplicate, task_id):
+    assert not duplicate["success"]
+    if "http_status" in duplicate:
+        assert duplicate["http_status"] == 409
+        assert duplicate["task_id"] == task_id
+    else:
+        assert duplicate["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+        assert task_id in duplicate["error"]["suggestion"]
+
+
 @pytest.mark.parametrize("stage", ["Task", "ConstraintSnapshot", "ContextPacket"])
 def test_failed_write_leaves_no_orphans_and_retry_works(
     sessions, enqueue, monkeypatch, stage
@@ -162,13 +173,7 @@ def test_failed_write_leaves_no_orphans_and_retry_works(
     after = _counts(sessions)
     assert after["tasks"] == 2
     duplicate = enqueue(target={"repo": "testorg/second"})
-    assert not duplicate["success"]
-    if "http_status" in duplicate:
-        assert duplicate["http_status"] == 409
-        assert duplicate["task_id"] == retry["task_id"]
-    else:
-        assert duplicate["error"]["code"] == "IDEMPOTENCY_CONFLICT"
-        assert retry["task_id"] in duplicate["error"]["suggestion"]
+    _assert_conflict(duplicate, retry["task_id"])
     assert _counts(sessions) == after
 
 
@@ -334,3 +339,48 @@ def test_memory_enqueue_after_startup_and_events(monkeypatch):
             finally:
                 event.remove(sessions, "before_commit", fail)
             check_queue("failed-event")
+
+
+@pytest.mark.parametrize("first_fails", [False, True])
+def test_simultaneous_retry_resolves_after_commit_or_rollback(
+    sessions, enqueue, monkeypatch, first_fails
+):
+    # The winner has inserted a task but has not yet committed its CWOM
+    # links. A duplicate cannot see that row in a pre-insert lookup.
+    creating_cwom = Event()
+    competing_insert = Event()
+    engine = sessions.kw["bind"]
+    original = task_adapter.task_to_cwom
+
+    def pause(*args):
+        if not creating_cwom.is_set():
+            creating_cwom.set()
+            assert competing_insert.wait(5)
+            if first_fails:
+                raise RuntimeError("injected CWOM failure")
+        return original(*args)
+
+    def observe(conn, cursor, statement, params, context, many):
+        if creating_cwom.is_set() and statement.startswith("INSERT INTO tasks"):
+            competing_insert.set()
+
+    monkeypatch.setattr(task_adapter, "task_to_cwom", pause)
+    event.listen(engine, "before_cursor_execute", observe)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(_mcp)
+            assert creating_cwom.wait(5)
+            retry = enqueue()
+            competing_insert.set()  # also release if the retry returned early
+            original_result = first.result(timeout=5)
+    finally:
+        event.remove(engine, "before_cursor_execute", observe)
+    if first_fails:
+        assert original_result["error"]["code"] == "ENQUEUE_TASK_ERROR"
+        winner = retry
+    else:
+        winner = original_result
+        _assert_conflict(retry, winner["task_id"])
+    assert winner["success"], winner
+    with sessions() as db:
+        assert db.query(TaskModel).one().cwom_issue_id == winner["cwom"]["issue_id"]
