@@ -3,11 +3,13 @@ Database services for DevOps Control Tower.
 """
 
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, TypeVar, Union
 
-from sqlalchemy import desc
+from sqlalchemy import desc, select
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 
@@ -288,6 +290,51 @@ class AgentService:
         return agent
 
 
+_Model = TypeVar("_Model")
+
+
+def insert_or_get(
+    db: Session, model: type[_Model], values: Dict[str, Any], unique_key: str
+) -> tuple[_Model, bool]:
+    """Return the inserted row or the winner of a concurrent unique-key race.
+
+    A pre-insert lookup cannot see another enqueue's uncommitted work. Wait
+    for that transaction at the unique index. Only conflicts on that key are
+    replays. Other integrity failures must abort this enqueue.
+    """
+    dialect = db.get_bind().dialect.name
+    insert = sqlite.insert if dialect == "sqlite" else postgresql.insert
+    statement = (
+        insert(model)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=[unique_key])
+        .returning(model)
+    )
+    created = db.scalars(statement).one_or_none()
+    if created is not None:
+        return created, True
+    existing = select(model).filter_by(**{unique_key: values[unique_key]})
+    return db.scalars(existing).one(), False
+
+
+@contextmanager
+def enqueue_transaction(owner: Session) -> Iterator[Session]:
+    """Keep task, audit and CWOM writes private until the reply is built.
+
+    The existing services commit individually when called on their own.
+    Joining the request's connection in rollback-only mode lets them flush
+    and refresh as usual, but only the outer session can commit the transaction.
+    """
+    with owner.begin():
+        with Session(
+            bind=owner.connection(),
+            autoflush=False,
+            join_transaction_mode="rollback_only",
+        ) as writes:
+            yield writes
+            writes.flush()  # include the final task -> CWOM issue link
+
+
 class TaskService:
     """Service for managing tasks in the database (DCT V1 Task Spec)."""
 
@@ -312,7 +359,7 @@ class TaskService:
             if existing:
                 return TaskCreateResult(task=existing, created=False)
 
-        db_task = TaskModel(
+        values = dict(
             version=task_spec.version,
             idempotency_key=task_spec.idempotency_key,
             # requested_by
@@ -340,7 +387,15 @@ class TaskService:
             trace_id=trace_id,
         )
 
-        self.db.add(db_task)
+        if task_spec.idempotency_key:
+            db_task, created = insert_or_get(
+                self.db, TaskModel, values, "idempotency_key"
+            )
+            if not created:
+                return TaskCreateResult(task=db_task, created=False)
+        else:
+            db_task = TaskModel(**values)
+            self.db.add(db_task)
         self.db.commit()
         self.db.refresh(db_task)
         return TaskCreateResult(task=db_task, created=True)

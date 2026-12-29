@@ -90,11 +90,13 @@ class EnhancedOrchestrator(DatabaseOrchestratorMixin):
         logger.info("Starting Enhanced DevOps Control Tower Orchestrator")
         self.is_running = True
 
-        # Initialize database connections
-        await self._initialize_database()
-
-        # Load existing workflows and agents from database
-        await self._load_from_database()
+        # Startup reads open a transaction. Return its connection before
+        # serving requests, especially for single-connection memory SQLite.
+        try:
+            await self._initialize_database()
+            await self._load_from_database()
+        finally:
+            await self.close_db()
 
         # Start core processing tasks
         await self._start_core_tasks()
@@ -204,5 +206,9 @@ class EnhancedOrchestrator(DatabaseOrchestratorMixin):
 
         For spine v0 this just persists to the database and returns the ID.
         """
-        db_event = self.event_service.create_event(event)
-        return str(db_event.id)
+        try:
+            db_event = self.event_service.create_event(event)
+            return str(db_event.id)
+        finally:
+            # create_event refreshes after commit, opening another transaction.
+            await self.close_db()
