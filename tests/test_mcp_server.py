@@ -21,24 +21,9 @@ from sqlalchemy.pool import StaticPool
 # Set test env before any app imports
 os.environ.setdefault("DCT_ALLOWED_REPO_PREFIXES", "testorg/")
 
+import devops_control_tower.mcp as mcp_module  # noqa: E402
 from devops_control_tower.db import base as db_base  # noqa: E402
 from devops_control_tower.db.base import Base  # noqa: E402
-
-# Create test DB
-_test_engine = create_engine(
-    "sqlite:///:memory:",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-_TestSession = sessionmaker(autocommit=False, autoflush=False, bind=_test_engine)
-
-# Patch SessionLocal before importing anything that uses it
-db_base.SessionLocal = _TestSession
-
-
-import devops_control_tower.mcp as mcp_module  # noqa: E402
-
-# Now import MCP tools (after DB patch)
 from devops_control_tower.mcp import (  # noqa: E402
     _active_claims,
     dct_claim_task,
@@ -54,6 +39,15 @@ from devops_control_tower.mcp import (  # noqa: E402
     dct_report_artifact,
     dct_submit_review,
 )
+
+# Only the MCP tools use this engine, via _patch_get_db. Other modules
+# import SessionLocal during collection and need the factory from conftest.
+_test_engine = create_engine(
+    "sqlite:///:memory:",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+_TestSession = sessionmaker(autocommit=False, autoflush=False, bind=_test_engine)
 
 # ---------------------------------------------------------------------------
 # Executor model: an executor remembers the claim_generation it was issued and
